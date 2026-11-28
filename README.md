@@ -33,15 +33,27 @@ Verify the Python/SQLite versions:
 python3 -c "import sys, sqlite3; print(sys.version.split()[0], sqlite3.sqlite_version)"
 ```
 
-If SQLite is below 3.35.0, install a newer Python via [pyenv](https://github.com/pyenv/pyenv), [conda](https://docs.conda.io/), or [python.org](https://www.python.org/downloads/) — they all bundle a recent SQLite.
+If SQLite is below 3.35.0, install with `uv tool install --managed-python garmin-health-data` (see [Installation](#installation)): uv's own Python builds bundle a recent SQLite. The [python.org](https://www.python.org/downloads/) installers (macOS, Windows) and [conda](https://docs.conda.io/) Pythons also bundle one.
 
 ## Quick Start
 
 ### Installation
 
+Install with [uv](https://docs.astral.sh/uv/), which puts the `garmin` command on your PATH in its own isolated environment and downloads Python 3.10+ if needed:
+
 ```bash
-pip install garmin-health-data
+# Install uv (macOS/Linux)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+# Install uv (Windows PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+uv tool install garmin-health-data
+
+# Upgrade to the latest release
+uv tool upgrade garmin-health-data
 ```
+
+To run a command without installing, use `uvx --from garmin-health-data garmin <command>`. `pip install garmin-health-data` and `pipx install garmin-health-data` also work.
 
 ### First-Time Setup
 
