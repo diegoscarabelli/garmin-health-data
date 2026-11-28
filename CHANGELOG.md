@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.17.1] - 2026-11-27
+
+### Documentation
+
+- **One-command install with `uv` in the README** ([#106](https://github.com/diegoscarabelli/garmin-health-data/pull/106)). The README now recommends `uv tool install garmin-health-data`, which installs the `garmin` command in its own environment in one step, and `uvx --from garmin-health-data garmin <command>` to run it without installing. `pip` and `pipx` remain documented as alternatives. When the system SQLite is older than 3.35, `uv tool install --managed-python` installs with a uv-managed Python that bundles a recent SQLite.
+
 ## [2.17.0] - 2026-11-17
 
 ### Added
@@ -484,7 +490,8 @@ All data can be re-downloaded from Garmin Connect. This is the cleanest upgrade 
 - Flexible authentication with OAuth tokens.
 - Comprehensive documentation and examples.
 
-[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.0...HEAD
+[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.1...HEAD
+[2.17.1]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.0...v2.17.1
 [2.17.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.16.0...v2.17.0
 [2.16.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.15.0...v2.16.0
 [2.15.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.14.1...v2.15.0
