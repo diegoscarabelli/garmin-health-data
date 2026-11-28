@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- **One-command install with `uv` in the README** ([#106](https://github.com/diegoscarabelli/garmin-health-data/pull/106)). The README now recommends `uv tool install garmin-health-data`, which installs the `garmin` command in its own environment in one step, and `uvx --from garmin-health-data garmin <command>` to run it without installing. `pip` and `pipx` remain documented as alternatives. When the system SQLite is older than 3.35, `uv tool install --managed-python` installs with a uv-managed Python that bundles a recent SQLite.
+- **One-command install with `uv` in the README** ([#106](https://github.com/diegoscarabelli/garmin-health-data/pull/106)). The README now recommends `uv tool install garmin-health-data`, which installs the `garmin` command in its own environment in one step, and `uvx --from garmin-health-data garmin <command>` to run it without installing. `pip` and `pipx` remain documented as alternatives. When the system SQLite is older than 3.35, `uv tool install --managed-python garmin-health-data` installs with a uv-managed Python that bundles a recent SQLite.
 
 ## [2.17.0] - 2026-11-17
 
