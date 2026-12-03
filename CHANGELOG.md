@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-02
+
 ### Changed
 
 - **`RACE_PREDICTIONS` extracts daily history for the requested date range** ([#108](https://github.com/diegoscarabelli/garmin-health-data/issues/108)). Race predictions now come from Garmin's daily endpoint (`/metrics-service/metrics/racepredictions/daily/{display_name}`), which returns one prediction per calendar day, so `garmin extract` stores a `race_predictions` row for every day in the range that has a prediction (5K, 10K, half marathon, and marathon times in seconds), including backfills of past ranges. Like other daily data, rows stop at the run's end date (by default yesterday, since `--end-date` is exclusive). Previously only the current day's prediction was stored, whatever the range. The endpoint accepts at most 365 days between its from and to dates, so longer ranges are fetched in chunks. Rows are upserted by `(user_id, date)`, so re-runs overwrite the times without duplicates, and `latest` always marks the row with the most recent date: backfilling an older range does not move it. Files from the previous single-day endpoint still process.
@@ -498,7 +500,8 @@ All data can be re-downloaded from Garmin Connect. This is the cleanest upgrade 
 - Flexible authentication with OAuth tokens.
 - Comprehensive documentation and examples.
 
-[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.1...HEAD
+[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.18.0...HEAD
+[2.18.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.1...v2.18.0
 [2.17.1]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.0...v2.17.1
 [2.17.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.16.0...v2.17.0
 [2.16.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.15.0...v2.16.0
