@@ -514,3 +514,142 @@ class TestGetActivityDetails:
         client = MagicMock()
         client._connectapi.return_value = None
         assert api.get_activity_details(client, 111) is None
+
+
+class TestGetRacePredictions:
+    """
+    Tests for the range guard in :func:`api.get_race_predictions`.
+
+    Garmin accepts a 365-day difference between ``fromCalendarDate`` and
+    ``toCalendarDate`` and rejects a 366-day difference with HTTP 400, so the wrapper
+    must reject the latter before calling the endpoint.
+    """
+
+    def test_accepts_365_day_difference(self) -> None:
+        """
+        A range whose dates are exactly 365 days apart calls the daily endpoint.
+        """
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.return_value = []
+
+        api.get_race_predictions(client, "2025-12-03", "2026-12-03", "daily")
+
+        client._connectapi.assert_called_once_with(
+            "/metrics-service/metrics/racepredictions/daily/user",
+            params={
+                "fromCalendarDate": "2025-12-03",
+                "toCalendarDate": "2026-12-03",
+            },
+        )
+
+    def test_rejects_366_day_difference(self) -> None:
+        """
+        A range whose dates are 366 days apart raises without calling the endpoint.
+        """
+        import pytest
+
+        client = MagicMock()
+        client.display_name = "user"
+
+        with pytest.raises(ValueError, match="365 days"):
+            api.get_race_predictions(client, "2025-12-02", "2026-12-03", "daily")
+        client._connectapi.assert_not_called()
+
+
+class TestGetDailyRacePredictions:
+    """
+    Tests for :func:`api.get_daily_race_predictions` covering the 365-day chunking loop
+    and response handling.
+    """
+
+    def test_single_chunk_returns_rows(self) -> None:
+        """
+        A range within the limit issues one call and returns its rows unchanged.
+        """
+        rows = [
+            {"calendarDate": "2026-11-30", "time5K": 1142},
+            {"calendarDate": "2026-12-01", "time5K": 1140},
+        ]
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.return_value = rows
+
+        result = api.get_daily_race_predictions(client, "2026-11-30", "2026-12-01")
+
+        assert client._connectapi.call_count == 1
+        assert result == rows
+
+    def test_chunks_ranges_longer_than_one_year(self) -> None:
+        """
+        A range spanning more than 365 days is split into contiguous chunks whose dates
+        are at most 365 days apart, and the rows are concatenated in order.
+        """
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.side_effect = [
+            [{"calendarDate": "2024-01-01"}],
+            [{"calendarDate": "2025-01-01"}],
+            [{"calendarDate": "2026-01-02"}],
+        ]
+
+        result = api.get_daily_race_predictions(client, "2024-01-01", "2026-03-01")
+
+        params = [c.kwargs["params"] for c in client._connectapi.call_args_list]
+        # 2024 is a leap year: 2024-01-01 + 365 days = 2024-12-31.
+        assert params == [
+            {"fromCalendarDate": "2024-01-01", "toCalendarDate": "2024-12-31"},
+            {"fromCalendarDate": "2025-01-01", "toCalendarDate": "2026-01-01"},
+            {"fromCalendarDate": "2026-01-02", "toCalendarDate": "2026-03-01"},
+        ]
+        assert [r["calendarDate"] for r in result] == [
+            "2024-01-01",
+            "2025-01-01",
+            "2026-01-02",
+        ]
+
+    def test_empty_and_none_responses_return_empty_list(self) -> None:
+        """
+        Ranges without data (``[]``), ``None``, or HTTP 204 (``{}``) yield no rows.
+        """
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.side_effect = [[], None, {}]
+
+        assert api.get_daily_race_predictions(client, "2010-01-01", "2012-01-03") == []
+        assert client._connectapi.call_count == 3
+
+    def test_no_content_chunk_keeps_rows_from_other_chunks(self) -> None:
+        """
+        An HTTP 204 chunk (``{}``) does not discard rows fetched from other chunks.
+        """
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.side_effect = [[{"calendarDate": "2024-01-01"}], {}]
+
+        result = api.get_daily_race_predictions(client, "2024-01-01", "2025-01-02")
+        assert [r["calendarDate"] for r in result] == ["2024-01-01"]
+
+    def test_unexpected_shape_raises(self) -> None:
+        """
+        A non-list response raises so the extractor records a failure for the window.
+        """
+        import pytest
+
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.return_value = {"calendarDate": "2026-12-01"}
+
+        with pytest.raises(ValueError, match="expected a list"):
+            api.get_daily_race_predictions(client, "2026-11-01", "2026-12-01")
+
+    def test_raises_on_backwards_range(self) -> None:
+        """
+        An end date before the start date raises without calling the endpoint.
+        """
+        import pytest
+
+        client = MagicMock()
+        with pytest.raises(ValueError, match="on or after"):
+            api.get_daily_race_predictions(client, "2026-12-01", "2026-11-01")
+        client._connectapi.assert_not_called()

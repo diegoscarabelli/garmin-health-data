@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`RACE_PREDICTIONS` extracts daily history for the requested date range** ([#108](https://github.com/diegoscarabelli/garmin-health-data/issues/108)). Race predictions now come from Garmin's daily endpoint (`/metrics-service/metrics/racepredictions/daily/{display_name}`), which returns one prediction per calendar day, so `garmin extract` stores a `race_predictions` row for every day in the range that has a prediction (5K, 10K, half marathon, and marathon times in seconds), including backfills of past ranges. Like other daily data, rows stop at the run's end date (by default yesterday, since `--end-date` is exclusive). Previously only the current day's prediction was stored, whatever the range. The endpoint accepts at most 365 days between its from and to dates, so longer ranges are fetched in chunks. Rows are upserted by `(user_id, date)`, so re-runs overwrite the times without duplicates, and `latest` always marks the row with the most recent date: backfilling an older range does not move it. Files from the previous single-day endpoint still process.
+
+### Fixed
+
+- **Race predictions range check matches Garmin's limit**. `get_race_predictions` rejected a range only when its dates were more than 366 days apart, but Garmin answers HTTP 400 for a 366-day difference; the check now rejects anything over 365 days.
+
 ## [2.17.1] - 2026-11-27
 
 ### Documentation

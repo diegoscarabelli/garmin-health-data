@@ -15,8 +15,9 @@ The supported endpoints:
                          training_status, steps, floors, intensity_minutes,
                          menstrual_cycle_dayview
 - Range data:            activities_by_date (paginated), activity_exercise_sets,
-                         body_composition, menstrual_cycle_calendar (paginated)
-- No-date metadata:      personal_records, race_predictions, user_profile
+                         body_composition, menstrual_cycle_calendar (paginated),
+                         daily_race_predictions (paginated)
+- No-date metadata:      personal_records, race_predictions (latest), user_profile
 - Binary download:       download_activity (FIT/TCX/GPX/KML/CSV)
 """
 
@@ -42,6 +43,7 @@ from .constants import (
     MENSTRUAL_CALENDAR_URL,
     MENSTRUAL_DAYVIEW_URL,
     PERSONAL_RECORD_URL,
+    RACE_PREDICTIONS_MAX_RANGE_DAYS,
     RACE_PREDICTOR_URL,
     RUNNING_TOLERANCE_URL,
     TCX_DOWNLOAD_URL,
@@ -572,8 +574,9 @@ def get_race_predictions(
     :param enddate: Optional range end (``YYYY-MM-DD``).
     :param _type: Optional aggregation: ``daily`` or ``monthly``.
     :return: Race predictions dictionary.
-    :raises ValueError: For invalid ``_type``, partial parameter sets, or ranges
-        longer than one year.
+    :raises ValueError: For invalid ``_type``, partial parameter sets, or ranges whose
+        from and to dates are more than ``RACE_PREDICTIONS_MAX_RANGE_DAYS`` (365) days
+        apart, which Garmin rejects with HTTP 400.
     """
     valid = {"daily", "monthly", None}
     if _type not in valid:
@@ -589,13 +592,71 @@ def get_race_predictions(
         if (
             datetime.strptime(enddate, _DATE_FORMAT_STR).date()
             - datetime.strptime(startdate, _DATE_FORMAT_STR).date()
-        ).days > 366:
-            raise ValueError("Startdate cannot be more than one year before enddate")
+        ).days > RACE_PREDICTIONS_MAX_RANGE_DAYS:
+            raise ValueError(
+                f"Startdate cannot be more than {RACE_PREDICTIONS_MAX_RANGE_DAYS} days "
+                f"before enddate"
+            )
         url = f"{RACE_PREDICTOR_URL}/{_type}/{client.display_name}"
         params = {"fromCalendarDate": startdate, "toCalendarDate": enddate}
         return client._connectapi(url, params=params)
 
     raise ValueError("you must either provide all parameters or no parameters")
+
+
+def get_daily_race_predictions(
+    client: "GarminClient", startdate: str, enddate: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """
+    Fetch one race time prediction per calendar day for a date range.
+
+    The daily endpoint accepts at most ``RACE_PREDICTIONS_MAX_RANGE_DAYS`` (365) days
+    between its from and to dates. This wrapper chunks longer ranges into contiguous
+    sub-windows, calls :func:`get_race_predictions` with ``_type="daily"`` once per
+    chunk, and concatenates the results in date order. Each entry carries
+    ``calendarDate`` plus ``time5K``, ``time10K``, ``timeHalfMarathon`` and
+    ``timeMarathon`` in seconds. Days without a prediction (before the account had
+    one, or in the future) are absent, so a range with no data returns ``[]``.
+
+    :param client: GarminClient instance.
+    :param startdate: Range start (``YYYY-MM-DD``, inclusive).
+    :param enddate: Range end (``YYYY-MM-DD``, inclusive). Defaults to ``startdate``.
+    :return: List of daily prediction dictionaries, possibly empty.
+    :raises ValueError: If ``enddate`` is before ``startdate``, or a chunk's response
+        is not a list, ``None``, or an empty dict (HTTP 204).
+    """
+    startdate = _validate_date_format(startdate, "startdate")
+    if enddate is None:
+        enddate = startdate
+    else:
+        enddate = _validate_date_format(enddate, "enddate")
+
+    start = datetime.strptime(startdate, _DATE_FORMAT_STR).date()
+    end = datetime.strptime(enddate, _DATE_FORMAT_STR).date()
+    if end < start:
+        raise ValueError(
+            f"enddate ({enddate}) must be on or after startdate ({startdate})"
+        )
+
+    chunk_step = timedelta(days=RACE_PREDICTIONS_MAX_RANGE_DAYS)
+    rows: List[Dict[str, Any]] = []
+    chunk_start = start
+    while chunk_start <= end:
+        chunk_end = min(chunk_start + chunk_step, end)
+        result = get_race_predictions(
+            client, chunk_start.isoformat(), chunk_end.isoformat(), "daily"
+        )
+        if isinstance(result, list):
+            rows.extend(result)
+        elif result is not None and result != {}:
+            # ``None`` and ``{}`` (the client's HTTP 204 response) mean no data.
+            raise ValueError(
+                f"Unexpected daily race predictions response for "
+                f"{chunk_start}..{chunk_end}: expected a list, got "
+                f"{type(result).__name__}"
+            )
+        chunk_start = chunk_end + timedelta(days=1)
+    return rows
 
 
 def get_user_profile(client: "GarminClient") -> Dict[str, Any]:

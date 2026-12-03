@@ -30,6 +30,7 @@ from garmin_health_data.models import (
     MenstrualCycleDay,
     MenstrualCycleSummary,
     MenstrualCycleTag,
+    RacePredictions,
     Sleep,
     SleepLevel,
     SleepMovement,
@@ -4213,3 +4214,187 @@ def test_process_multisport_children_processes_when_parent_present(processor, tm
     with patch("garmin_health_data.processor.upsert_model_instances") as up:
         processor._process_multisport_children(f, session)
     assert up.called
+
+
+# --- Race predictions -------------------------------------------------------
+
+
+def _race_prediction_row(day: str, time_5k: int = 1142) -> dict:
+    """
+    Build one daily race prediction entry in the shape the daily endpoint returns.
+    """
+    return {
+        "userId": 1,
+        "fromCalendarDate": "2025-12-03",
+        "toCalendarDate": "2026-12-02",
+        "calendarDate": day,
+        "time5K": time_5k,
+        "time10K": 2514,
+        "timeHalfMarathon": 5798,
+        "timeMarathon": 12926,
+    }
+
+
+def _process_race_predictions_payload(
+    db_session: Session, tmp_path: Path, payload, name: str = "rp"
+) -> None:
+    """
+    Write ``payload`` to a RACE_PREDICTIONS file and process it for user 1.
+    """
+    upsert_model_instances(
+        session=db_session,
+        model_instances=[User(user_id=1, full_name="Test User")],
+        conflict_columns=["user_id"],
+        on_conflict_update=True,
+    )
+    f = tmp_path / f"1_RACE_PREDICTIONS_{name}.json"
+    f.write_text(json.dumps(payload))
+    proc = GarminProcessor(FileSet(file_paths=[], files={}), db_session)
+    proc.user_id = 1
+    proc._process_race_predictions(f, db_session)
+    db_session.commit()
+
+
+def _race_prediction_rows(db_session: Session) -> list:
+    """
+    Return ``(date, time_5k, latest)`` for user 1's race predictions, ordered by date.
+    """
+    return [
+        (r.date, r.time_5k, r.latest)
+        for r in db_session.execute(
+            select(RacePredictions)
+            .where(RacePredictions.user_id == 1)
+            .order_by(RacePredictions.date)
+        ).scalars()
+    ]
+
+
+class TestProcessRacePredictions:
+    """
+    Tests for ``_process_race_predictions`` against a real SQLite database built from
+    ``tables.ddl``, so the ``(user_id, date)`` key and the partial unique index on
+    ``latest`` are enforced.
+    """
+
+    def test_list_upserts_one_row_per_day(self, db_session: Session, tmp_path: Path):
+        """
+        Each daily entry becomes a row; only the most recent date carries ``latest``.
+        """
+        payload = [
+            _race_prediction_row("2026-11-30", 1150),
+            _race_prediction_row("2026-12-01", 1145),
+            _race_prediction_row("2026-12-02", 1142),
+        ]
+        _process_race_predictions_payload(db_session, tmp_path, payload)
+
+        assert _race_prediction_rows(db_session) == [
+            (date(2026, 11, 30), 1150, False),
+            (date(2026, 12, 1), 1145, False),
+            (date(2026, 12, 2), 1142, True),
+        ]
+        row = db_session.execute(
+            select(RacePredictions).where(RacePredictions.date == date(2026, 12, 2))
+        ).scalar_one()
+        assert row.time_10k == 2514
+        assert row.time_half_marathon == 5798
+        assert row.time_marathon == 12926
+
+    def test_rerun_overwrites_without_duplicates(
+        self, db_session: Session, tmp_path: Path
+    ):
+        """
+        Reprocessing the same days updates the times in place and keeps one row per day.
+        """
+        days = ["2026-12-01", "2026-12-02"]
+        _process_race_predictions_payload(
+            db_session, tmp_path, [_race_prediction_row(d, 1200) for d in days], "a"
+        )
+        _process_race_predictions_payload(
+            db_session, tmp_path, [_race_prediction_row(d, 1100) for d in days], "b"
+        )
+
+        assert _race_prediction_rows(db_session) == [
+            (date(2026, 12, 1), 1100, False),
+            (date(2026, 12, 2), 1100, True),
+        ]
+
+    def test_backfill_of_older_range_keeps_latest_on_newest_row(
+        self, db_session: Session, tmp_path: Path
+    ):
+        """
+        Processing an older range after a newer one leaves ``latest`` on the newest
+        existing row.
+        """
+        _process_race_predictions_payload(
+            db_session, tmp_path, [_race_prediction_row("2026-12-02")], "new"
+        )
+        _process_race_predictions_payload(
+            db_session,
+            tmp_path,
+            [
+                _race_prediction_row("2025-01-01", 1300),
+                _race_prediction_row("2025-01-02", 1290),
+            ],
+            "old",
+        )
+
+        assert _race_prediction_rows(db_session) == [
+            (date(2025, 1, 1), 1300, False),
+            (date(2025, 1, 2), 1290, False),
+            (date(2026, 12, 2), 1142, True),
+        ]
+
+    def test_newer_range_moves_latest_forward(
+        self, db_session: Session, tmp_path: Path
+    ):
+        """
+        Processing a newer day clears ``latest`` on the previous row and sets it on the
+        new one, respecting the partial unique index.
+        """
+        _process_race_predictions_payload(
+            db_session, tmp_path, [_race_prediction_row("2026-12-01")], "a"
+        )
+        _process_race_predictions_payload(
+            db_session, tmp_path, [_race_prediction_row("2026-12-02", 1140)], "b"
+        )
+
+        assert _race_prediction_rows(db_session) == [
+            (date(2026, 12, 1), 1142, False),
+            (date(2026, 12, 2), 1140, True),
+        ]
+
+    def test_single_dict_is_accepted(self, db_session: Session, tmp_path: Path):
+        """
+        A file holding one dict (the ``latest`` endpoint's shape) still processes.
+        """
+        payload = _race_prediction_row("2026-12-02")
+        payload["fromCalendarDate"] = None
+        payload["toCalendarDate"] = None
+        _process_race_predictions_payload(db_session, tmp_path, payload)
+
+        assert _race_prediction_rows(db_session) == [(date(2026, 12, 2), 1142, True)]
+
+    def test_empty_list_writes_nothing(self, db_session: Session, tmp_path: Path):
+        """
+        An empty list inserts no rows and does not raise.
+        """
+        _process_race_predictions_payload(db_session, tmp_path, [])
+
+        assert _race_prediction_rows(db_session) == []
+
+    def test_skips_rows_without_parseable_date(
+        self, db_session: Session, tmp_path: Path
+    ):
+        """
+        Rows that are not dicts, lack ``calendarDate``, or carry an unparseable date are
+        skipped; the valid rows are still stored.
+        """
+        payload = [
+            "junk",
+            {"time5K": 1},
+            _race_prediction_row("not-a-date"),
+            _race_prediction_row("2026-12-02"),
+        ]
+        _process_race_predictions_payload(db_session, tmp_path, payload)
+
+        assert _race_prediction_rows(db_session) == [(date(2026, 12, 2), 1142, True)]

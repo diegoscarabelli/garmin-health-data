@@ -120,6 +120,10 @@ WEIGHT_RANGE_URL = "/weight-service/weight/range"
 TRAINING_READINESS_URL = "/metrics-service/metrics/trainingreadiness"
 TRAINING_STATUS_URL = "/metrics-service/metrics/trainingstatus/aggregated"
 RACE_PREDICTOR_URL = "/metrics-service/metrics/racepredictions"
+# Race predictions range endpoints accept at most 365 days between from and to dates
+# (a 366-day difference is rejected with HTTP 400); the daily wrapper chunks longer
+# windows.
+RACE_PREDICTIONS_MAX_RANGE_DAYS = 365
 RUNNING_TOLERANCE_URL = "/metrics-service/metrics/runningtolerance/stats"
 
 # Personal records.
