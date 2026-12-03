@@ -213,6 +213,18 @@ class GarminDataRegistry:
                 "Numerous aggregated metrics for user-recorded activities.",
                 "📋",
             ),
+            GarminDataType(
+                "RACE_PREDICTIONS",
+                "get_daily_race_predictions",
+                APIMethodTimeParam.RANGE,
+                "/metrics-service/metrics/racepredictions/daily/{display_name}"
+                "?fromCalendarDate={start}&toCalendarDate={end}",
+                "Daily predicted 5K, 10K, half marathon, and marathon times based on "
+                "fitness level, one row per calendar day. The endpoint accepts at most "
+                "365 days between its from and to dates; the wrapper paginates longer "
+                "windows transparently.",
+                "🏁",
+            ),
             # No Date Data - No date parameters: get_method()
             # In case of backfilling, comment out PERSONAL_RECORD data type, since PRs
             # reference activity IDs that may not exist yet.
@@ -223,14 +235,6 @@ class GarminDataRegistry:
                 "/personalrecord-service/personalrecord/prs/{display_name}",
                 "All-time personal bests steps, running, cycling, swimming, strength.",
                 "🏆",
-            ),
-            GarminDataType(
-                "RACE_PREDICTIONS",
-                "get_race_predictions",
-                APIMethodTimeParam.NO_DATE,
-                "/metrics-service/metrics/racepredictions/latest/{display_name}",
-                "Predicted running times based on current fitness level.",
-                "🏁",
             ),
             GarminDataType(
                 "USER_PROFILE",

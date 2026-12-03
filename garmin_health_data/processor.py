@@ -17,7 +17,7 @@ from xml.etree.ElementTree import ParseError as XMLParseError
 
 import defusedxml.ElementTree as ET
 import fitdecode
-from sqlalchemy import and_, delete, insert, select, text
+from sqlalchemy import and_, delete, func, insert, select, text, update
 from sqlalchemy.orm import Session
 
 from garmin_health_data.processor_helpers import Processor
@@ -3150,64 +3150,133 @@ class GarminProcessor(Processor):
 
     def _process_race_predictions(self, file_path: Path, session: Session):
         """
-        Process a RACE_PREDICTIONS file containing race time predictions.
+        Process a RACE_PREDICTIONS file containing daily race time predictions.
 
-        Extracts race prediction data and inserts them into the race_predictions table
-        with upsert logic. Manages the `latest` flag by setting previous records to
-        `latest`=false when new records with the same `user_id` are inserted.
+        The file holds a list of daily prediction objects (one per ``calendarDate``); a
+        single dict, the shape of the ``latest`` endpoint, is also accepted. Each day is
+        upserted into the ``race_predictions`` table keyed by ``(user_id, date)``, so
+        re-runs overwrite the four predicted times without duplicating rows. Rows
+        without a parseable ``calendarDate`` are skipped with a warning.
+
+        After the upsert, the ``latest`` flag is moved to the user's row with the
+        maximum ``date`` (see :meth:`_refresh_race_predictions_latest`), so a backfill
+        of an older range never takes the flag from a newer existing row.
 
         :param file_path: Path to the RACE_PREDICTIONS JSON file.
         :param session: SQLAlchemy Session object.
         """
-        # Load and parse the JSON data.
-        race_prediction_data = self._load_json_file(file_path)
+        payload = self._load_json_file(file_path)
+        if isinstance(payload, dict):
+            rows = [payload]
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            rows = []
 
-        if not race_prediction_data:
-            click.secho("⚠️ No race predictions data found.", fg="yellow")
-            return
-        # Find all race predictions with `latest`=True for this user.
-        latest_race_predictions = (
-            session.execute(
-                select(RacePredictions).where(
-                    and_(
-                        RacePredictions.user_id == int(self.user_id),
-                        RacePredictions.latest,
-                    )
+        records = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            calendar_date = row.get("calendarDate")
+            if not calendar_date:
+                click.secho(
+                    f"⚠️ Skipping race prediction row with no calendarDate: {row}.",
+                    fg="yellow",
+                )
+                continue
+            # Guard the date parse so one malformed row skips that row rather than
+            # aborting the whole FileSet.
+            try:
+                prediction_date = self._parse_date_string(calendar_date)
+            except (ValueError, TypeError) as e:
+                click.secho(
+                    f"⚠️ Skipping race prediction row with unparseable date "
+                    f"({e}): {row}.",
+                    fg="yellow",
+                )
+                continue
+            records.append(
+                RacePredictions(
+                    user_id=int(self.user_id),
+                    date=prediction_date,
+                    time_5k=row.get("time5K"),
+                    time_10k=row.get("time10K"),
+                    time_half_marathon=row.get("timeHalfMarathon"),
+                    time_marathon=row.get("timeMarathon"),
+                    latest=False,
                 )
             )
-            .scalars()
-            .all()
-        )
 
-        # Extract race time predictions.
-        race_prediction = RacePredictions(
-            user_id=int(self.user_id),
-            date=self._parse_date_string(race_prediction_data.pop("calendarDate")),
-            time_5k=race_prediction_data.pop("time5K", None),
-            time_10k=race_prediction_data.pop("time10K", None),
-            time_half_marathon=race_prediction_data.pop("timeHalfMarathon", None),
-            time_marathon=race_prediction_data.pop("timeMarathon", None),
-            latest=True,
-        )
+        if not records:
+            click.secho("⚠️ No race predictions data found.", fg="yellow")
+            return
 
-        # Set `latest`=False for previous latest race predictions.
-        if latest_race_predictions:
-            for record in latest_race_predictions:
-                record.latest = False
-            click.echo(
-                f"Setting `latest`=False for {len(latest_race_predictions)} previous "
-                f"latest race prediction record(s) for user ID {self.user_id}."
-            )
-            # Flush session to ensure the latest=False updates are committed
-            # before inserting the new record with latest=True.
-            session.flush()
-
-        # Then use insert-only logic with on conflict do nothing.
+        # Upsert the predicted times only: ``latest`` is left untouched on existing
+        # rows here and recomputed below, so an older backfill cannot clear the flag
+        # on a newer row.
         upsert_model_instances(
             session=session,
-            model_instances=[race_prediction],
+            model_instances=records,
             conflict_columns=["user_id", "date"],
-            on_conflict_update=False,
+            on_conflict_update=True,
+            update_columns=[
+                "time_5k",
+                "time_10k",
+                "time_half_marathon",
+                "time_marathon",
+            ],
+        )
+        click.echo(f"Processed {len(records)} race prediction record(s).")
+
+        self._refresh_race_predictions_latest(session)
+
+    def _refresh_race_predictions_latest(self, session: Session) -> None:
+        """
+        Set ``latest`` on the user's ``race_predictions`` row with the maximum date.
+
+        Clears the flag on every other row of the user first and flushes, so the
+        partial unique index on ``(user_id) WHERE latest = 1`` never sees two flagged
+        rows. A no-op when the flag already sits on the newest row.
+
+        :param session: SQLAlchemy Session object.
+        """
+        user_id = int(self.user_id)
+        max_date = session.execute(
+            select(func.max(RacePredictions.date)).where(
+                RacePredictions.user_id == user_id
+            )
+        ).scalar()
+        if max_date is None:
+            return
+
+        cleared = session.execute(
+            update(RacePredictions)
+            .where(
+                and_(
+                    RacePredictions.user_id == user_id,
+                    RacePredictions.latest,
+                    RacePredictions.date != max_date,
+                )
+            )
+            .values(latest=False)
+        ).rowcount
+        if cleared:
+            click.echo(
+                f"Setting `latest`=False for {cleared} previous latest race "
+                f"prediction record(s) for user ID {self.user_id}."
+            )
+        # Flush the cleared flags before setting the new one so the partial unique
+        # index on `latest` is respected.
+        session.flush()
+        session.execute(
+            update(RacePredictions)
+            .where(
+                and_(
+                    RacePredictions.user_id == user_id,
+                    RacePredictions.date == max_date,
+                )
+            )
+            .values(latest=True)
         )
 
     def _persist_activity_metrics(

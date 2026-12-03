@@ -1255,9 +1255,9 @@ def test_load_activities_list_falls_back_on_corrupt_file(tmp_path):
 
 def test_no_date_api_calls_use_retries(tmp_path, monkeypatch):
     """
-    NO_DATE data types (USER_PROFILE, PERSONAL_RECORDS, RACE_PREDICTIONS) must go
-    through _with_retries like DAILY/RANGE types do, otherwise a single transient
-    network hiccup would fail them on the first attempt.
+    NO_DATE data types (USER_PROFILE, PERSONAL_RECORDS) must go through _with_retries
+    like DAILY/RANGE types do, otherwise a single transient network hiccup would fail
+    them on the first attempt.
     """
     from datetime import date as date_cls
     from unittest.mock import MagicMock
@@ -1343,6 +1343,49 @@ def test_extract_range_calls_api_once_for_full_window(tmp_path):
     # One file saved, stamped with end_date for the unsplittable RANGE type.
     assert len(saved) == 1
     assert "2025-01-31" in saved[0].name
+
+
+def test_extract_range_splits_race_predictions_into_per_day_files(tmp_path):
+    """
+    RACE_PREDICTIONS is a RANGE type: one wrapper call covers the full window (the
+    wrapper chunks windows longer than 365 days) and the daily rows are split into one
+    file per ``calendarDate``.
+    """
+    import json
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    from garmin_health_data.constants import GARMIN_DATA_REGISTRY, APIMethodTimeParam
+    from garmin_health_data.extractor import GarminExtractor
+
+    race_type = GARMIN_DATA_REGISTRY.get_by_name("RACE_PREDICTIONS")
+    assert race_type.api_method_time_param == APIMethodTimeParam.RANGE
+    assert race_type.api_method == "get_daily_race_predictions"
+
+    extractor = GarminExtractor(
+        start_date=date(2026, 11, 29),
+        end_date=date(2026, 12, 1),
+        ingest_dir=tmp_path,
+        data_types=("RACE_PREDICTIONS",),
+    )
+    extractor.user_id = "test-user"
+    rows = [
+        {"calendarDate": "2026-11-29", "time5K": 1150},
+        {"calendarDate": "2026-12-01", "time5K": 1142},
+    ]
+    mock_api = MagicMock(return_value=rows)
+    extractor.garmin_client = MagicMock()
+    setattr(extractor.garmin_client, race_type.api_method, mock_api)
+
+    saved = extractor._extract_data_by_type(
+        race_type, date(2026, 11, 29), date(2026, 12, 1)
+    )
+
+    mock_api.assert_called_once_with("2026-11-29", "2026-12-01")
+    assert len(saved) == 2
+    assert "2026-11-29" in saved[0].name
+    assert "2026-12-01" in saved[1].name
+    assert json.loads(saved[1].read_text()) == [rows[1]]
 
 
 def test_extract_range_splits_body_composition_into_per_day_files(tmp_path):
@@ -2063,7 +2106,7 @@ def test_split_running_tolerance_groups_by_calendar_date():
     """
     from datetime import date
 
-    from garmin_health_data.extractor import _split_running_tolerance_by_day
+    from garmin_health_data.extractor import _split_rows_by_calendar_date
 
     payload = [
         {"calendarDate": "2026-03-15", "totalImpactLoad": 53800, "tolerance": 60914},
@@ -2073,7 +2116,7 @@ def test_split_running_tolerance_groups_by_calendar_date():
         {"calendarDate": "not-a-date"},  # Unparseable -> skipped.
         "junk",  # Non-dict -> skipped.
     ]
-    result = _split_running_tolerance_by_day(payload)
+    result = _split_rows_by_calendar_date(payload)
 
     assert sorted(result.keys()) == [date(2026, 3, 15), date(2026, 3, 18)]
     assert len(result[date(2026, 3, 15)]) == 2
@@ -2084,10 +2127,10 @@ def test_split_running_tolerance_empty_payload():
     """
     An empty or None payload yields an empty mapping (no per-day files written).
     """
-    from garmin_health_data.extractor import _split_running_tolerance_by_day
+    from garmin_health_data.extractor import _split_rows_by_calendar_date
 
-    assert _split_running_tolerance_by_day([]) == {}
-    assert _split_running_tolerance_by_day(None) == {}
+    assert _split_rows_by_calendar_date([]) == {}
+    assert _split_rows_by_calendar_date(None) == {}
 
 
 def test_extract_multisport_children_fetches_and_saves_legs(tmp_path):

@@ -723,7 +723,7 @@ ON personal_record (type_id);
 CREATE INDEX IF NOT EXISTS personal_record_latest_idx
 ON personal_record (latest);
 
--- Race time predictions from Garmin Connect including 5K, 10K, half marathon, and marathon predicted times. The latest column indicates the most recent prediction.
+-- Daily race time predictions from Garmin Connect including 5K, 10K, half marathon, and marathon predicted times, one row per user per calendar day. The latest column marks the row with the most recent date.
 CREATE TABLE IF NOT EXISTS race_predictions (
     user_id BIGINT NOT NULL              -- References user(user_id). Identifies which user this race prediction belongs to.
     , date DATE NOT NULL                   -- Calendar date of the race prediction.
@@ -731,7 +731,7 @@ CREATE TABLE IF NOT EXISTS race_predictions (
     , time_10k FLOAT                       -- Predicted 10K race time in seconds.
     , time_half_marathon FLOAT             -- Predicted half marathon race time in seconds.
     , time_marathon FLOAT                  -- Predicted marathon race time in seconds.
-    , latest BOOLEAN NOT NULL DEFAULT 0    -- Boolean flag indicating whether this is the latest race prediction for this user.
+    , latest BOOLEAN NOT NULL DEFAULT 0    -- Boolean flag indicating whether this row has the most recent date among this user's race predictions.
     , create_ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP  -- Timestamp when the record was created in the database.
     , PRIMARY KEY (user_id, date)
     , FOREIGN KEY (user_id) REFERENCES user (user_id)

@@ -975,6 +975,14 @@ class GarminClient:
         """
         return api.get_race_predictions(self, startdate, enddate, _type)
 
+    def get_daily_race_predictions(
+        self, startdate: str, enddate: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        See :func:`api.get_daily_race_predictions`.
+        """
+        return api.get_daily_race_predictions(self, startdate, enddate)
+
     def get_user_profile(self) -> Dict[str, Any]:
         """
         See :func:`api.get_user_profile`.

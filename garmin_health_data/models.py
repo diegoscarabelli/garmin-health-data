@@ -911,8 +911,8 @@ class RacePredictions(Base, InsertBase):
     """
     SQLAlchemy model for the race_predictions table.
 
-    Stores race time predictions from Garmin Connect including 5K, 10K, half marathon,
-    and marathon predicted times.
+    Stores daily race time predictions from Garmin Connect including 5K, 10K, half
+    marathon, and marathon predicted times, one row per user per calendar day.
     """
 
     __tablename__ = "race_predictions"

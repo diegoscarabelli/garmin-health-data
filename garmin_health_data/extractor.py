@@ -265,19 +265,21 @@ def _split_activities_list_by_day(
     return by_day
 
 
-def _split_running_tolerance_by_day(
+def _split_rows_by_calendar_date(
     payload: Optional[List[Dict[str, Any]]],
 ) -> Dict[date, List[Dict[str, Any]]]:
     """
-    Split a ``RUNNING_TOLERANCE`` per-range response into per-day payloads.
+    Split a per-range list of daily rows into per-day payloads by ``calendarDate``.
 
-    The ``aggregation=daily`` endpoint returns a list of per-day objects, each carrying
-    a ``calendarDate``. Groups rows by that calendar date so each per-day file mirrors
-    the per-day ``(user, day)`` FileSet abstraction the processor expects. Rows that are
-    non-dict or lack a parseable ``calendarDate`` are skipped.
+    Used for endpoints that return a list of per-day objects, each carrying a
+    ``calendarDate``: ``RUNNING_TOLERANCE`` (``aggregation=daily``) and
+    ``RACE_PREDICTIONS`` (the daily race predictions endpoint). Groups rows by that
+    calendar date so each per-day file mirrors the per-day ``(user, day)`` FileSet
+    abstraction the processor expects. Rows that are non-dict or lack a parseable
+    ``calendarDate`` are skipped.
 
-    :param payload: Full range response from ``get_running_tolerance`` (a list).
-    :return: Mapping ``{date: [...that day's running-tolerance rows...]}``.
+    :param payload: Full range response from the API wrapper (a list).
+    :return: Mapping ``{date: [...that day's rows...]}``.
     """
     by_day: Dict[date, List[Dict[str, Any]]] = {}
     for row in payload or []:
@@ -302,7 +304,8 @@ def _split_running_tolerance_by_day(
 _PER_DAY_SPLITTERS: Dict[str, Callable[[Any], Dict[date, Any]]] = {
     "BODY_COMPOSITION": _split_body_composition_by_day,
     "ACTIVITIES_LIST": _split_activities_list_by_day,
-    "RUNNING_TOLERANCE": _split_running_tolerance_by_day,
+    "RUNNING_TOLERANCE": _split_rows_by_calendar_date,
+    "RACE_PREDICTIONS": _split_rows_by_calendar_date,
 }
 
 
@@ -648,15 +651,16 @@ class GarminExtractor:
         The Garmin endpoints behind RANGE-typed wrappers each accept a native date
         range and return all matching rows in one response (the wrappers paginate
         internally where the endpoint imposes a max range, e.g. menstrual cycle
-        calendar's 92-day chunk). Calling them once per day with ``start = end``
-        wastes API quota, multiplies disk I/O, and (for the menstrual cycle summary
-        path) re-fires the wipe-and-replace policy per file when one pass would
-        suffice.
+        calendar's 92-day chunk or the race predictions 365-day chunk). Calling them
+        once per day with ``start = end`` wastes API quota, multiplies disk I/O, and
+        (for the menstrual cycle summary path) re-fires the wipe-and-replace policy per
+        file when one pass would suffice.
 
         After the single API call, the response is either:
 
         - **Split per day** for data types whose rows are naturally per-day
-          (``BODY_COMPOSITION``, ``ACTIVITIES_LIST``; see ``_PER_DAY_SPLITTERS``).
+          (``BODY_COMPOSITION``, ``ACTIVITIES_LIST``, ``RUNNING_TOLERANCE``,
+          ``RACE_PREDICTIONS``; see ``_PER_DAY_SPLITTERS``).
           Each day with rows lands in its own file, preserving the per-day
           ``(user, day)`` FileSet abstraction the processor expects. Days with no
           rows write no file.
@@ -842,8 +846,8 @@ class GarminExtractor:
             # Process no-date data. Wrap the call in _with_retries so
             # transient network failures absorb the same way they do for
             # DAILY (per-day) and RANGE (per-window) types; otherwise NO_DATE
-            # types (USER_PROFILE, PERSONAL_RECORDS, RACE_PREDICTIONS) would
-            # fail on the first DNS hiccup.
+            # types (USER_PROFILE, PERSONAL_RECORDS) would fail on the first DNS
+            # hiccup.
             click.echo(f"{data_type.emoji} Fetching {data_type.name.lower()} data.")
             api_method = getattr(self.garmin_client, data_type.api_method)
             data = _with_retries(api_method)
