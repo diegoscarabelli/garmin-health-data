@@ -610,14 +610,25 @@ class TestGetDailyRacePredictions:
 
     def test_empty_and_none_responses_return_empty_list(self) -> None:
         """
-        Ranges without data (``[]``) or a ``None`` response yield an empty list.
+        Ranges without data (``[]``), ``None``, or HTTP 204 (``{}``) yield no rows.
         """
         client = MagicMock()
         client.display_name = "user"
-        client._connectapi.side_effect = [[], None]
+        client._connectapi.side_effect = [[], None, {}]
 
-        assert api.get_daily_race_predictions(client, "2010-01-01", "2011-01-02") == []
-        assert client._connectapi.call_count == 2
+        assert api.get_daily_race_predictions(client, "2010-01-01", "2012-01-03") == []
+        assert client._connectapi.call_count == 3
+
+    def test_no_content_chunk_keeps_rows_from_other_chunks(self) -> None:
+        """
+        An HTTP 204 chunk (``{}``) does not discard rows fetched from other chunks.
+        """
+        client = MagicMock()
+        client.display_name = "user"
+        client._connectapi.side_effect = [[{"calendarDate": "2024-01-01"}], {}]
+
+        result = api.get_daily_race_predictions(client, "2024-01-01", "2025-01-02")
+        assert [r["calendarDate"] for r in result] == ["2024-01-01"]
 
     def test_unexpected_shape_raises(self) -> None:
         """

@@ -623,7 +623,7 @@ def get_daily_race_predictions(
     :param enddate: Range end (``YYYY-MM-DD``, inclusive). Defaults to ``startdate``.
     :return: List of daily prediction dictionaries, possibly empty.
     :raises ValueError: If ``enddate`` is before ``startdate``, or a chunk's response
-        is not a list.
+        is not a list, ``None``, or an empty dict (HTTP 204).
     """
     startdate = _validate_date_format(startdate, "startdate")
     if enddate is None:
@@ -648,7 +648,8 @@ def get_daily_race_predictions(
         )
         if isinstance(result, list):
             rows.extend(result)
-        elif result is not None:
+        elif result is not None and result != {}:
+            # ``None`` and ``{}`` (the client's HTTP 204 response) mean no data.
             raise ValueError(
                 f"Unexpected daily race predictions response for "
                 f"{chunk_start}..{chunk_end}: expected a list, got "
