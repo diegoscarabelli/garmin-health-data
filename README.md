@@ -426,12 +426,13 @@ If all five strategies are exhausted without success (uncommon — typically onl
 <details>
 <summary><strong>Duplicate prevention &amp; reprocessing</strong></summary>
 
-Duplicates are prevented through a four-tier approach:
+Duplicates are prevented through a five-tier approach:
 
 1. **Activity metrics from FIT or TCX files** (time-series, laps, splits, swim lengths, events, HRV) **and per-day menstrual cycle tags** (symptoms, moods, discharge): delete+insert pattern. Existing rows are deleted and fresh data re-inserted in the same transaction. For activity metrics this handles added/removed laps, splits, lengths, or records between reprocesses; the `ts_data_available` flag tracks whether time-series data exists. For menstrual cycle tags, it ensures user-removed symptoms/moods on Garmin Connect propagate to the local DB on the next extract. TCX is parsed for activities uploaded to Garmin Connect from older devices or third-party apps; splits, swim lengths, events, and HRV are FIT-only (TCX has no split, length, or event concept and no HRV message stream).
 2. **JSON wellness time-series** (heart rate, sleep movement, stress, body battery, etc.): `INSERT...ON CONFLICT DO NOTHING` for idempotent upserts.
 3. **Main records** (activities, sleep, user profile, menstrual cycle day, observed menstrual cycle summaries): `INSERT...ON CONFLICT DO UPDATE` to refresh existing records with new data.
 4. **Predicted menstrual cycle summaries** (`menstrual_cycle_summary` rows with `predicted_cycle = TRUE`): wipe-and-replace per extract. Garmin recomputes its projected start dates as new data is logged, so a pure upsert would accumulate stale predicted rows whose `start_date` PK no longer matches the latest projection. The processor `DELETE`s all predicted rows for the user before inserting the new set; observed (logged) cycles use pattern 3 and survive untouched.
+5. **15-minute interval totals** (steps, floors, intensity minutes): `INSERT...ON CONFLICT DO UPDATE`, but only when the new total is larger. An interval read before it ended, or before the watch fully synced, is refreshed when its date is extracted again; a smaller or zero total never replaces a stored one.
 
 This means you can safely:
 
@@ -877,6 +878,7 @@ split below; garmin-health-data anchors both for reference.
 
 - **Updatable data** (activities, user profile, training status): uses `ON CONFLICT UPDATE` to refresh data when reprocessing.
 - **Immutable time-series** (heart rate, sleep movement, stress): uses `ON CONFLICT DO NOTHING` to prevent duplicates.
+- **Interval totals** (steps, floors, intensity minutes): uses `ON CONFLICT UPDATE` only when the new total is larger, so partial intervals are refreshed on re-extraction.
 - **FIT activity metrics** (time-series, laps, splits, swim lengths, events, HRV): uses delete+insert for idempotent reprocessing. The `ts_data_available` flag tracks time-series data availability.
 - **Latest flags**: manages `latest=True` flags for `user_profile`, `personal_record`, `race_predictions` to track most recent values. For `race_predictions`, the flag marks the row with the most recent date, so backfilling an older range leaves it in place.
 - **Referential integrity**: explicit foreign key relationships with cascade deletes.

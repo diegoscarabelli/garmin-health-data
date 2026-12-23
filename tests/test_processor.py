@@ -27,6 +27,8 @@ from garmin_health_data.models import (
     ActivityTsMetric,
     BodyComposition,
     BreathingDisruption,
+    Floors,
+    IntensityMinutes,
     MenstrualCycleDay,
     MenstrualCycleSummary,
     MenstrualCycleTag,
@@ -36,6 +38,7 @@ from garmin_health_data.models import (
     SleepMovement,
     SleepRestlessMoment,
     SpO2,
+    Steps,
     StrengthExercise,
     StrengthSet,
     SupplementalActivityMetric,
@@ -4398,3 +4401,76 @@ class TestProcessRacePredictions:
         _process_race_predictions_payload(db_session, tmp_path, payload)
 
         assert _race_prediction_rows(db_session) == [(date(2026, 12, 2), 1142, True)]
+
+
+class TestProcessIntervalTotals:
+    """
+    Steps, floors, and intensity minutes are totals per 15-minute interval, so a stored
+    total may only be replaced by a larger one.
+    """
+
+    @pytest.mark.parametrize(
+        "data_type, payload, model, columns, totals",
+        [
+            (
+                "steps",
+                lambda total: [
+                    {
+                        "endGMT": "2026-01-01T10:15:00.0",
+                        "steps": total[0],
+                        "primaryActivityLevel": "active",
+                        "activityLevelConstant": False,
+                    }
+                ],
+                Steps,
+                ["value"],
+                [(15,), (90,), (0,)],
+            ),
+            (
+                "floors",
+                lambda total: {
+                    "floorValuesArray": [
+                        ["2026-01-01T10:00:00.0", "2026-01-01T10:15:00.0", *total]
+                    ]
+                },
+                Floors,
+                ["ascended", "descended"],
+                [(0, 1), (2, 1), (0, 0)],
+            ),
+            (
+                "intensity_minutes",
+                lambda total: {"imValuesArray": [[1767262500000, total[0]]]},
+                IntensityMinutes,
+                ["value"],
+                [(3,), (12,), (0,)],
+            ),
+        ],
+    )
+    def test_only_larger_total_replaces_stored_interval(
+        self,
+        processor,
+        db_session,
+        tmp_path,
+        data_type,
+        payload,
+        model,
+        columns,
+        totals,
+    ):
+        """
+        A partial interval is refreshed by its final total, which a later zero keeps.
+        """
+        db_session.add(User(user_id=123456789, full_name="Test User"))
+        db_session.commit()
+        partial, final, zero = totals
+        file_path = tmp_path / "interval.json"
+
+        for total, expected in ((partial, partial), (final, final), (zero, final)):
+            file_path.write_text(json.dumps(payload(total)))
+            getattr(processor, f"_process_{data_type}")(file_path, db_session)
+            db_session.commit()
+
+            rows = db_session.execute(
+                select(*(getattr(model, column) for column in columns))
+            ).all()
+            assert [tuple(row) for row in rows] == [expected]

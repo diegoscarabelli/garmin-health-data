@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Steps, floors, and intensity minutes no longer keep partial interval totals**. Garmin reports these as totals per 15-minute interval, and an interval read before it ended, or before the watch fully synced, has a partial total. The rows were insert-only, so extracting the same date again never corrected them and daily sums stayed too low. A stored interval is now replaced when the new total is larger. A smaller or zero total never replaces a stored one. To correct existing rows, extract the affected dates again with explicit `--start-date` and `--end-date`.
+
 ## [2.18.0] - 2026-12-02
 
 ### Changed
