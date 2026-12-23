@@ -61,6 +61,7 @@ def upsert_model_instances(
     on_conflict_update: bool = True,
     update_columns: Optional[List[str]] = None,
     returning_columns: Optional[List[str]] = None,
+    only_if_greater: Optional[List[str]] = None,
 ) -> List[Any]:
     """
     Bulk upsert SQLAlchemy ORM model instances into SQLite database tables.
@@ -105,6 +106,12 @@ def upsert_model_instances(
     :param returning_columns: Column **keys** (Python attribute names, matching
         ``Column.key``) to populate on the returned instances. If None, the
         input ``model_instances`` list is returned unchanged.
+    :param only_if_greater: Column **keys** (Python attribute names, matching
+        ``Column.key``) whose incoming sum must exceed the stored sum for the
+        conflict update to apply. NULL counts as 0. Use it for interval totals
+        that only grow. Requires ``on_conflict_update=True`` and cannot be
+        combined with ``returning_columns``, because skipped rows would not be
+        returned.
     :return: List of model instances. If ``returning_columns`` is None, this is the
         input list. Otherwise, it is a fresh list of model instances populated with only
         the requested columns from the database.
@@ -192,6 +199,23 @@ def upsert_model_instances(
                 f"would silently collide in the result dict."
             )
         check_sqlite_version()
+    if only_if_greater is not None:
+        if not only_if_greater:
+            raise ValueError(
+                "`only_if_greater` must be a non-empty list when provided."
+            )
+        unknown_greater = [c for c in only_if_greater if c not in model_columns]
+        if unknown_greater:
+            raise ValueError(
+                f"`only_if_greater` references column key(s) not present on "
+                f"{model_class.__name__}: {unknown_greater}. Valid column "
+                f"keys: {sorted(model_columns)}"
+            )
+        if not on_conflict_update or returning_columns is not None:
+            raise ValueError(
+                "`only_if_greater` requires `on_conflict_update=True` and no "
+                "`returning_columns`."
+            )
 
     # Convert all instances to dictionaries (bulk preparation).
     values = []
@@ -266,8 +290,16 @@ def upsert_model_instances(
                 key_col = name_to_key[conflict_columns[0]]
                 update_dict[key_col] = insert_stmt.excluded[key_col]
 
+            where = None
+            if only_if_greater:
+                stored = model_class.__table__.columns
+                where = sum(
+                    func.coalesce(insert_stmt.excluded[col], 0)
+                    for col in only_if_greater
+                ) > sum(func.coalesce(stored[col], 0) for col in only_if_greater)
+
             upsert_stmt = insert_stmt.on_conflict_do_update(
-                index_elements=conflict_columns, set_=update_dict
+                index_elements=conflict_columns, set_=update_dict, where=where
             )
         elif returning_columns:
             # "No-op DO UPDATE" trick to keep do-nothing semantics while still

@@ -1384,3 +1384,34 @@ class TestUpsertModelInstancesNamespace:
             assert len(persisted) == 1
             assert persisted[0].uniq_attr == "A"
             assert persisted[0].pk_attr is not None
+
+    @pytest.mark.parametrize(
+        "kwargs, message",
+        [
+            ({"only_if_greater": []}, "non-empty"),
+            ({"only_if_greater": ["nope"]}, "not present"),
+            (
+                {"only_if_greater": ["value"], "on_conflict_update": False},
+                "requires",
+            ),
+            (
+                {"only_if_greater": ["value"], "returning_columns": ["value"]},
+                "requires",
+            ),
+        ],
+    )
+    def test_only_if_greater_rejects_invalid_arguments(self, temp_db, kwargs, message):
+        """
+        Invalid ``only_if_greater`` arguments fail before anything is written.
+        """
+        reading = HeartRate(
+            user_id=1, timestamp=datetime(2025, 1, 1, tzinfo=timezone.utc), value=60
+        )
+        with Session(get_engine(temp_db)) as session:
+            with pytest.raises(ValueError, match=message):
+                upsert_model_instances(
+                    session=session,
+                    model_instances=[reading],
+                    conflict_columns=["user_id", "timestamp"],
+                    **kwargs,
+                )

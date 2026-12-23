@@ -2254,9 +2254,10 @@ class GarminProcessor(Processor):
         """
         Process a STEPS file containing step count measurements.
 
-        Extracts step counts from 15-minute intervals and inserts them into the steps
-        table with insert-only logic to prevent data corruption from duplicate
-        processing.
+        Extracts step counts from 15-minute intervals and upserts them into the
+        `steps` table. A stored interval is replaced only by a larger total: an
+        interval read before it ended or before the watch fully synced is refreshed,
+        and zeros never overwrite stored steps.
 
         :param file_path: Path to the STEPS JSON file.
         :param session: SQLAlchemy Session object.
@@ -2290,7 +2291,8 @@ class GarminProcessor(Processor):
                 session=session,
                 model_instances=steps_records,
                 conflict_columns=["user_id", "timestamp"],
-                on_conflict_update=False,
+                on_conflict_update=True,
+                only_if_greater=["value"],
             )
             click.echo(f"Processed {len(steps_records)} steps records.")
         else:
@@ -2350,9 +2352,9 @@ class GarminProcessor(Processor):
         """
         Process an INTENSITY_MINUTES file containing intensity minute measurements.
 
-        Extracts intensity minutes from timeseries arrays and inserts them into the
-        `intensity_minutes` table with insert-only logic. Also extracts aggregate
-        intensity data for the `training_load` table.
+        Extracts intensity minutes from timeseries arrays and upserts them into the
+        `intensity_minutes` table, replacing a stored interval only with a larger total.
+        Also extracts aggregate intensity data for the `training_load` table.
 
         :param file_path: Path to the INTENSITY_MINUTES JSON file.
         :param session: SQLAlchemy Session object.
@@ -2390,7 +2392,8 @@ class GarminProcessor(Processor):
                 session=session,
                 model_instances=intensity_records,
                 conflict_columns=["user_id", "timestamp"],
-                on_conflict_update=False,
+                on_conflict_update=True,
+                only_if_greater=["value"],
             )
             click.echo(f"Processed {len(intensity_records)} intensity minutes records.")
         else:
@@ -2789,8 +2792,8 @@ class GarminProcessor(Processor):
         """
         Process a FLOORS file containing floors ascended and descended measurements.
 
-        Extracts floors data from timeseries arrays and inserts them into the
-        `floors` table with insert-only logic.
+        Extracts floors data from timeseries arrays and upserts them into the `floors`
+        table, replacing a stored interval only with a larger total.
 
         :param file_path: Path to the FLOORS JSON file.
         :param session: SQLAlchemy Session object.
@@ -2827,7 +2830,8 @@ class GarminProcessor(Processor):
                 session=session,
                 model_instances=floors_records,
                 conflict_columns=["user_id", "timestamp"],
-                on_conflict_update=False,
+                on_conflict_update=True,
+                only_if_greater=["ascended", "descended"],
             )
             click.echo(f"Processed {len(floors_records)} floors records.")
         else:
