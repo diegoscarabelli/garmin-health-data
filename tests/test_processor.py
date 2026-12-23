@@ -2769,6 +2769,104 @@ class TestProcessFitSubSecond:
         assert rows[0].value == 152.0
 
 
+class TestProcessFitDuplicateLapSplitFields:
+    """
+    Cover coalescing of a lap or split message that lists the same field twice.
+
+    Some devices (e.g. the Garmin Cirqa band) write one lap message with
+    ``enhanced_avg_speed`` and ``enhanced_max_speed`` twice. Both copies used to go
+    into one bulk INSERT and fail the primary key (issue #111).
+    """
+
+    def _process(self, frames: list, db_session: Session) -> None:
+        """
+        Run ``_process_fit_file`` on mocked frames against a seeded activity.
+
+        :param frames: Mocked FIT data frames.
+        :param db_session: SQLAlchemy session.
+        """
+        _seed_activity(db_session)
+        processor = GarminProcessor(
+            file_set=MagicMock(spec=FileSet), session=MagicMock()
+        )
+        with patch("garmin_health_data.processor.fitdecode") as mock_fitdecode:
+            mock_fitdecode.FIT_FRAME_DATA = fitdecode.FIT_FRAME_DATA
+            mock_fitdecode.FitReader.return_value = _mock_fit_reader(frames)
+            processor._process_fit_file(Path(FIT_FILENAME), db_session)
+        db_session.commit()
+
+    def test_duplicate_lap_fields_coalesced(self, db_session: Session, capsys):
+        """
+        A lap message with repeated field names inserts one row per name, keeps the last
+        value, and warns with the activity id and file name.
+        """
+        lap_frame = _make_frame(
+            "lap",
+            [
+                _make_field("enhanced_avg_speed", 1.1, "m/s"),
+                _make_field("enhanced_max_speed", 2.1, "m/s"),
+                _make_field("total_elapsed_time", 300.0, "s"),
+                _make_field("enhanced_avg_speed", 1.2, "m/s"),
+                _make_field("enhanced_max_speed", 2.2, "m/s"),
+            ],
+        )
+
+        self._process([lap_frame], db_session)
+
+        rows = db_session.execute(select(ActivityLapMetric)).scalars().all()
+        values = {(r.lap_idx, r.name): r.value for r in rows}
+        assert len(rows) == 3
+        assert values == {
+            (1, "enhanced_avg_speed"): 1.2,
+            (1, "enhanced_max_speed"): 2.2,
+            (1, "total_elapsed_time"): 300.0,
+        }
+        out = capsys.readouterr().out
+        assert "Coalesced 2 duplicate lap row(s)" in out
+        assert "activity_id=12345" in out
+        assert FIT_FILENAME in out
+
+    def test_same_field_in_different_laps_kept(self, db_session: Session, capsys):
+        """
+        The same field name in two lap messages is not a duplicate: both rows stay and
+        no warning is printed.
+        """
+        frames = [
+            _make_frame("lap", [_make_field("enhanced_avg_speed", 1.1, "m/s")]),
+            _make_frame("lap", [_make_field("enhanced_avg_speed", 1.3, "m/s")]),
+        ]
+
+        self._process(frames, db_session)
+
+        rows = db_session.execute(select(ActivityLapMetric)).scalars().all()
+        assert sorted((r.lap_idx, r.value) for r in rows) == [(1, 1.1), (2, 1.3)]
+        assert "duplicate lap" not in capsys.readouterr().out
+
+    def test_duplicate_split_fields_coalesced(self, db_session: Session, capsys):
+        """
+        A split message with a repeated field name inserts one row, keeps the last
+        value, and warns.
+        """
+        split_frame = _make_frame(
+            "split",
+            [
+                _make_field("split_type", "run_split"),
+                _make_field("total_distance", 1000.0, "m"),
+                _make_field("total_distance", 1005.0, "m"),
+            ],
+        )
+
+        self._process([split_frame], db_session)
+
+        rows = db_session.execute(select(ActivitySplitMetric)).scalars().all()
+        assert [(r.split_idx, r.name, r.value) for r in rows] == [
+            (1, "total_distance", 1005.0)
+        ]
+        out = capsys.readouterr().out
+        assert "Coalesced 1 duplicate split row(s)" in out
+        assert FIT_FILENAME in out
+
+
 # --- Body composition tests -------------------------------------------------
 
 

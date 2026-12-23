@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Steps, floors, and intensity minutes no longer keep partial interval totals**. Garmin reports these as totals per 15-minute interval, and an interval read before it ended, or before the watch fully synced, has a partial total. The rows were insert-only, so extracting the same date again never corrected them and daily sums stayed too low. A stored interval is now replaced when the new total is larger. A smaller or zero total never replaces a stored one. To correct existing rows, extract the affected dates again with explicit `--start-date` and `--end-date`.
 
+- **A lap or split message that lists a field twice no longer quarantines the day** ([#111](https://github.com/diegoscarabelli/garmin-health-data/issues/111)). Some devices (seen on walking activities from the Garmin Cirqa band) write one FIT lap message with `enhanced_avg_speed` and `enhanced_max_speed` twice. Both copies went into one insert into `activity_lap_metric`, the primary key `(activity_id, lap_idx, name)` rejected it, and the whole day's files were moved to quarantine. Duplicate lap metrics by `(lap_idx, name)` and split metrics by `(split_idx, name)` are now coalesced before insert, the same way as duplicate time-series rows: the last value wins and a yellow warning names the activity and file.
+
 ## [2.18.0] - 2026-12-02
 
 ### Changed
