@@ -12,7 +12,7 @@ import re
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Hashable, List, Optional, TypeVar
 from xml.etree.ElementTree import ParseError as XMLParseError
 
 import defusedxml.ElementTree as ET
@@ -204,6 +204,46 @@ _FIT_SESSION_POSITION_PAIR_METRICS = [
     "avg_cadence_position",
     "max_cadence_position",
 ]
+
+_RowT = TypeVar("_RowT")
+
+
+def _coalesce_by_key(
+    rows: List[_RowT],
+    key: Callable[[_RowT], Hashable],
+    label: str,
+    key_desc: str,
+    activity_id: int,
+    file_path: Path,
+) -> List[_RowT]:
+    """
+    Drop rows that share a primary key, keeping the last one seen.
+
+    A bulk INSERT fails on the whole batch when two rows share a primary key. Some
+    devices emit such duplicates (repeated record frames, or one lap message that lists
+    the same field twice), so they are coalesced before insert. Each kept row stays at
+    the position of the first row with its key. A yellow warning names the activity and
+    file when any row is dropped.
+
+    :param rows: Rows to insert, in parse order.
+    :param key: Function that returns a row's primary key within the activity.
+    :param label: Row kind for the warning (e.g. ``"lap"``).
+    :param key_desc: Plain description of the key for the warning.
+    :param activity_id: Activity primary key, used in the warning only.
+    :param file_path: Source file path, used in the warning only.
+    :return: Rows with unique keys, last value wins.
+    """
+    rows_by_key: Dict[Hashable, _RowT] = {}
+    for row in rows:
+        rows_by_key[key(row)] = row
+    deduped_count = len(rows) - len(rows_by_key)
+    if deduped_count > 0:
+        click.secho(
+            f"⚠️  Coalesced {deduped_count} duplicate {label} row(s) for "
+            f"activity_id={activity_id} from {file_path.name} ({key_desc}).",
+            fg="yellow",
+        )
+    return list(rows_by_key.values())
 
 
 class GarminProcessor(Processor):
@@ -3301,8 +3341,9 @@ class GarminProcessor(Processor):
         Persist parsed activity metrics with idempotent delete+insert semantics.
 
         Replaces all existing ts/split/lap/length/path/event/hrv rows for
-        ``activity_id`` and bulk-inserts the new ones. Coalesces duplicate ts_metrics by
-        ``(timestamp, name)`` to avoid UNIQUE-constraint collisions. Materializes
+        ``activity_id`` and bulk-inserts the new ones. Coalesces duplicate ts, split and
+        lap metrics by their primary key (last value wins) to avoid UNIQUE-constraint
+        collisions. Materializes
         ``activity_path`` from ``gps_records_deg`` (sorted by timestamp before insert)
         and ``activity_hrv`` from ``rr_values``. Updates
         ``existing_activity.ts_data_available``.
@@ -3372,19 +3413,15 @@ class GarminProcessor(Processor):
         if ts_metrics:
             # Coalesce duplicate (timestamp, name) entries: some FIT devices
             # emit multiple record frames per second without
-            # fractional_timestamp; some TCX trackpoints repeat. Last-seen wins.
-            ts_metrics_by_key: Dict = {}
-            for m in ts_metrics:
-                ts_metrics_by_key[(m.timestamp, m.name)] = m
-            deduped_count = len(ts_metrics) - len(ts_metrics_by_key)
-            if deduped_count > 0:
-                click.secho(
-                    f"⚠️  Coalesced {deduped_count} duplicate time-series "
-                    f"row(s) for activity_id={activity_id} from "
-                    f"{file_path.name} (same timestamp + metric name).",
-                    fg="yellow",
-                )
-            ts_metrics = list(ts_metrics_by_key.values())
+            # fractional_timestamp; some TCX trackpoints repeat.
+            ts_metrics = _coalesce_by_key(
+                ts_metrics,
+                key=lambda m: (m.timestamp, m.name),
+                label="time-series",
+                key_desc="same timestamp + metric name",
+                activity_id=activity_id,
+                file_path=file_path,
+            )
 
             session.execute(
                 insert(ActivityTsMetric),
@@ -3403,6 +3440,16 @@ class GarminProcessor(Processor):
                     for c in ActivitySplitMetric.__table__.columns
                     if c.server_default is None
                 ]
+                # Coalesce duplicate (split_idx, name) entries: a split message
+                # can list the same field twice.
+                split_metrics = _coalesce_by_key(
+                    split_metrics,
+                    key=lambda m: (m.split_idx, m.name),
+                    label="split",
+                    key_desc="same split index + metric name",
+                    activity_id=activity_id,
+                    file_path=file_path,
+                )
                 session.execute(
                     insert(ActivitySplitMetric),
                     [{k: getattr(m, k) for k in split_keys} for m in split_metrics],
@@ -3412,6 +3459,17 @@ class GarminProcessor(Processor):
                 click.secho("⚠️ No split data found.", fg="yellow")
 
         if lap_metrics:
+            # Coalesce duplicate (lap_idx, name) entries: some devices (e.g. the
+            # Garmin Cirqa band) write one lap message that lists the same field
+            # twice (issue #111).
+            lap_metrics = _coalesce_by_key(
+                lap_metrics,
+                key=lambda m: (m.lap_idx, m.name),
+                label="lap",
+                key_desc="same lap index + metric name",
+                activity_id=activity_id,
+                file_path=file_path,
+            )
             session.execute(
                 insert(ActivityLapMetric),
                 [{k: getattr(m, k) for k in lap_keys} for m in lap_metrics],
