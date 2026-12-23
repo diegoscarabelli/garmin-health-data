@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.18.1] - 2026-12-23
+
 ### Fixed
 
 - **Steps, floors, and intensity minutes no longer keep partial interval totals**. Garmin reports these as totals per 15-minute interval, and an interval read before it ended, or before the watch fully synced, has a partial total. The rows were insert-only, so extracting the same date again never corrected them and daily sums stayed too low. A stored interval is now replaced when the new total is larger. A smaller or zero total never replaces a stored one. To correct existing rows, extract the affected dates again with explicit `--start-date` and `--end-date`.
@@ -506,7 +508,8 @@ All data can be re-downloaded from Garmin Connect. This is the cleanest upgrade 
 - Flexible authentication with OAuth tokens.
 - Comprehensive documentation and examples.
 
-[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.18.0...HEAD
+[Unreleased]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.18.1...HEAD
+[2.18.1]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.18.0...v2.18.1
 [2.18.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.1...v2.18.0
 [2.17.1]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.17.0...v2.17.1
 [2.17.0]: https://github.com/diegoscarabelli/garmin-health-data/compare/v2.16.0...v2.17.0
