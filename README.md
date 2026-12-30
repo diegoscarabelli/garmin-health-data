@@ -397,6 +397,8 @@ Using the maximum (rather than per-table latest) means each automatic run covers
 
 **Retroactively-editable data:** `MENSTRUAL_CYCLE_DAY` is re-fetched over a trailing 90-day window on every run, independent of the auto-detected start (the start is only ever extended backward, so explicit full-history ranges are unaffected). When a period start is edited after the fact in Garmin Connect, Garmin recomputes `day_in_cycle` for every following day; re-fetching a fixed recent window keeps those already-stored rows in sync via the upsert instead of leaving them stale. Before that per-day fan-out runs, a single probe of the menstrual calendar (summary) endpoint over the same window checks whether any cycle overlaps it; if none does (e.g. an account that doesn't track menstrual data), all ~90 day-view calls are skipped that run, since the dayview endpoint only returns data for dates inside a cycle window. The probe fails open, so a transient error on it falls back to running the full window.
 
+**Gear:** `GEAR` ignores the date range and always reflects the current state in Garmin Connect, so the first run loads the full history. Activities carry no gear reference, so the links are fetched per gear item, one request each. After the first load this only happens for items whose activity count, distance, or duration changed, which also picks up gear that is added, swapped, or removed on old activities. To load gear when the database is already up to date for today, pass a start date, since an empty date range skips extraction entirely: `garmin extract --data-types GEAR --start-date YYYY-MM-DD` with today's date.
+
 </details>
 
 <details>
@@ -426,13 +428,14 @@ If all five strategies are exhausted without success (uncommon — typically onl
 <details>
 <summary><strong>Duplicate prevention &amp; reprocessing</strong></summary>
 
-Duplicates are prevented through a five-tier approach:
+Duplicates are prevented through a six-tier approach:
 
 1. **Activity metrics from FIT or TCX files** (time-series, laps, splits, swim lengths, events, HRV) **and per-day menstrual cycle tags** (symptoms, moods, discharge): delete+insert pattern. Existing rows are deleted and fresh data re-inserted in the same transaction. For activity metrics this handles added/removed laps, splits, lengths, or records between reprocesses; the `ts_data_available` flag tracks whether time-series data exists. For menstrual cycle tags, it ensures user-removed symptoms/moods on Garmin Connect propagate to the local DB on the next extract. TCX is parsed for activities uploaded to Garmin Connect from older devices or third-party apps; splits, swim lengths, events, and HRV are FIT-only (TCX has no split, length, or event concept and no HRV message stream).
 2. **JSON wellness time-series** (heart rate, sleep movement, stress, body battery, etc.): `INSERT...ON CONFLICT DO NOTHING` for idempotent upserts.
 3. **Main records** (activities, sleep, user profile, menstrual cycle day, observed menstrual cycle summaries): `INSERT...ON CONFLICT DO UPDATE` to refresh existing records with new data.
 4. **Predicted menstrual cycle summaries** (`menstrual_cycle_summary` rows with `predicted_cycle = TRUE`): wipe-and-replace per extract. Garmin recomputes its projected start dates as new data is logged, so a pure upsert would accumulate stale predicted rows whose `start_date` PK no longer matches the latest projection. The processor `DELETE`s all predicted rows for the user before inserting the new set; observed (logged) cycles use pattern 3 and survive untouched.
 5. **15-minute interval totals** (steps, floors, intensity minutes): `INSERT...ON CONFLICT DO UPDATE`, but only when the new total is larger. An interval read before it ended, or before the watch fully synced, is refreshed when its date is extracted again; a smaller or zero total never replaces a stored one.
+6. **Gear and its activity links** (`gear`, `activity_gear`): mirror the current state in Garmin Connect. The links of a gear item are replaced as a whole when its usage totals change, and gear deleted in Garmin Connect is deleted together with its links.
 
 This means you can safely:
 
@@ -589,12 +592,13 @@ The command is **idempotent** (a database that already has `parent_activity_id` 
 | **EXERCISE_SETS** | Per-set strength training data: reps, weight, ML-classified exercise name | Per activity |
 | **PERSONAL_RECORDS** | All-time bests across sports | As achieved |
 | **RACE_PREDICTIONS** | Predicted 5K, 10K, half marathon, and marathon times | Daily |
+| **GEAR** | Shoes, bikes, and other gear with usage totals, limits, and the activities each item was used for | Current state |
 | **USER_PROFILE** | Demographics, fitness metrics | Periodic updates |
 | **ACTIVITY** | FIT (binary) or TCX (XML) activity files with detailed time-series sensor data (plus laps, splits, pool-swim lengths, events, HRV, and session metrics from FIT) | Per activity |
 
 ### Database Schema
 
-The SQLite database contains 42 tables organized by category. The complete schema is defined in [garmin_health_data/tables.ddl](garmin_health_data/tables.ddl) following the same pattern as the [openetl project](https://github.com/diegoscarabelli/openetl). The schema includes inline documentation comments for all tables and columns, which are preserved in the SQLite database itself:
+The SQLite database contains 44 tables organized by category. The complete schema is defined in [garmin_health_data/tables.ddl](garmin_health_data/tables.ddl) following the same pattern as the [openetl project](https://github.com/diegoscarabelli/openetl). The schema includes inline documentation comments for all tables and columns, which are preserved in the SQLite database itself:
 
 ```bash
 # View schema for a specific table
@@ -720,6 +724,26 @@ race_predictions (daily predicted race times)
 
 *Foreign keys: all tables → `user.user_id`. Note: `personal_record.activity_id` column exists but has no FK constraint (allows processing PRs before the linked activity is extracted).*
 
+**Gear (2 tables)**
+
+```
+gear (shoes, bikes, and other gear with usage totals and limits)
+└── activity_gear (links between gear and activities)
+```
+
+*Foreign keys: `gear` → `user.user_id`; `activity_gear` → `gear.gear_id` ON DELETE CASCADE. Note: `activity_gear.activity_id` has no FK constraint, because gear can be linked to activities that have not been extracted yet.*
+
+```sql
+-- Distance per pair of shoes for the activities in the database
+SELECT g.brand, g.model, g.name, COUNT(*) AS activities, SUM(a.distance) / 1000 AS km
+FROM gear g
+JOIN activity_gear ag ON ag.gear_id = g.gear_id
+JOIN activity a ON a.activity_id = ag.activity_id
+WHERE g.gear_type = 'SHOES'
+GROUP BY g.gear_id
+ORDER BY km DESC;
+```
+
 **Cycle Tracking (3 tables)**
 
 ```
@@ -768,7 +792,7 @@ split below; garmin-health-data anchors both for reference.
 | **Sleep data granularity** | ✅ 7 tables, 1-min intervals | ⚠️ 2 tables, less granular | ⚠️ 1 table, daily aggregate | ⚠️ Stage durations only, no per-minute table | ⚠️ Daily/summary only |
 | **FIT file time-series data** | ✅ All metrics (EAV schema) | ⚠️ Limited (~10 core fields) | ❌ API-only (no FIT files) | ⚠️ Fixed-column trackpoints, no running/cycling dynamics | ❌ Summary only, no GPS/sample streams |
 | **Power meter & advanced metrics** | ✅ Full support | ❌ Not captured | ❌ API limitations | ⚠️ Basic power value only | ❌ Not captured |
-| **Database schema quality** | ✅ Normalized, 42 tables | ⚠️ ~31 tables, mixed normalization | ❌ Very simple | ⚠️ 50 tables, fixed columns | ⚠️ Simple, rebuildable from raw JSON |
+| **Database schema quality** | ✅ Normalized, 44 tables | ⚠️ ~31 tables, mixed normalization | ❌ Very simple | ⚠️ 50 tables, fixed columns | ⚠️ Simple, rebuildable from raw JSON |
 | **Duplicate prevention** | ✅ Explicit SQL ON CONFLICT | ⚠️ ORM merge (undocumented) | ✅ ORM merge + sync tracking | ✅ Explicit upserts | ✅ Idempotent sync |
 | **Auto-resume** | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Active maintenance** | ✅ | ✅ | ✅ | ✅ | ✅ |

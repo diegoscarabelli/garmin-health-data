@@ -9,7 +9,7 @@ metadata.
 import re
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 
 
 class APIMethodTimeParam(Enum):
@@ -27,6 +27,18 @@ class APIMethodTimeParam(Enum):
     RANGE = "range"  # Date range parameters: get_method(start_str, end_str).
     NO_DATE = "no_date"  # No date parameters: get_method().
     PER_ACTIVITY = "per_activity"  # Per-activity ID parameter: get_method(activity_id).
+
+
+class GearTotals(NamedTuple):
+    """
+    Accumulated usage of one piece of gear, compared to detect changed activity links.
+
+    A field is None when Garmin does not report it or the links were never loaded.
+    """
+
+    activity_count: Optional[int]
+    distance: Optional[float]
+    duration: Optional[float]
 
 
 @dataclass
@@ -245,6 +257,16 @@ class GarminDataRegistry:
                 "VO2 max (running and cycling), and lactate threshold (speed and heart "
                 "rate).",
                 "👤",
+            ),
+            GarminDataType(
+                "GEAR",
+                "get_gear",
+                APIMethodTimeParam.NO_DATE,
+                "/gear-service/gear/v2/list",
+                "Shoes, bikes, and other gear with usage totals and the activities "
+                "each item was used for. Linked activities are only fetched for gear "
+                "whose totals changed since the last load.",
+                "👟",
             ),
             # Per-Activity Data - Activity ID parameter: get_method(activity_id).
             # Iterated per activity (not per calendar date) by

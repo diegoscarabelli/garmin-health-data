@@ -21,10 +21,12 @@ if sys.version_info >= (3, 9):
 else:
     from importlib_resources import files
 
+from garmin_health_data.constants import GearTotals
 from garmin_health_data.models import (
     Activity,
     BodyBattery,
     Floors,
+    Gear,
     HeartRate,
     IntensityMinutes,
     Respiration,
@@ -285,6 +287,28 @@ def get_record_counts(db_path: str = "garmin_data.db") -> Dict[str, int]:
         ).scalar()
 
         return counts
+
+
+def get_gear_totals(
+    db_path: str = "garmin_data.db",
+) -> Dict[str, Dict[str, GearTotals]]:
+    """
+    Get the stored usage totals for all gear, grouped by user.
+
+    :param db_path: Path to SQLite database file.
+    :return: Dictionary mapping user ID (as a string) to gear UUID to stored totals.
+    """
+    totals_by_user: Dict[str, Dict[str, GearTotals]] = {}
+
+    with get_session(db_path) as session:
+        for gear in session.execute(select(Gear)).scalars():
+            totals_by_user.setdefault(str(gear.user_id), {})[gear.gear_id] = GearTotals(
+                activity_count=gear.activity_count,
+                distance=gear.distance,
+                duration=gear.duration,
+            )
+
+    return totals_by_user
 
 
 def get_database_size(db_path: str = "garmin_data.db") -> int:

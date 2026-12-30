@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`GEAR` data type for shoes, bikes, and other gear**. `garmin extract` now stores all active and retired gear in a new `gear` table (type, brand, model, usage totals, and limits) and links it to activities in a new `activity_gear` table (total tables 42 → 44). Garmin's activity data has no gear reference, so the links are fetched per gear item: for all gear on the first run, and after that only for items whose usage totals changed. Links changed or removed on old activities are picked up, and gear deleted in Garmin Connect is deleted from the database. Existing databases get the new tables on the next `garmin extract`. Use `--exclude-data-types GEAR` to skip it.
+
 ## [2.18.1] - 2026-12-23
 
 ### Fixed

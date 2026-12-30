@@ -723,6 +723,44 @@ ON personal_record (type_id);
 CREATE INDEX IF NOT EXISTS personal_record_latest_idx
 ON personal_record (latest);
 
+-- Shoes, bikes, and other gear registered in Garmin Connect. Mirrors the current Garmin state: gear deleted in Garmin Connect is deleted here on the next extract. The usage totals are only written together with the links in activity_gear and are used to detect which gear needs its links refreshed.
+CREATE TABLE IF NOT EXISTS gear (
+    gear_id TEXT PRIMARY KEY             -- Garmin gear UUID without dashes.
+    , user_id BIGINT NOT NULL              -- References user(user_id). Owner of the gear.
+    , gear_type TEXT                       -- Kind of gear (SHOES, BIKE, OTHER).
+    , status TEXT                          -- ACTIVE or RETIRED.
+    , brand TEXT                           -- Brand. May hold the full product name for older gear, with model left NULL.
+    , model TEXT                           -- Model name.
+    , name TEXT                            -- User-defined nickname.
+    , first_use_date DATE                  -- Date the gear was first used.
+    , retire_date DATE                     -- Date the gear was retired. NULL while active.
+    , usage_type TEXT                      -- Which limit Garmin tracks the gear against (e.g. DISTANCE).
+    , max_distance FLOAT                   -- Distance limit in meters.
+    , max_duration FLOAT                   -- Duration limit in seconds.
+    , activity_count INTEGER               -- Number of linked activities reported by Garmin. NULL until the links are loaded.
+    , distance FLOAT                       -- Total distance used in meters. NULL until the links are loaded.
+    , duration FLOAT                       -- Total duration used in seconds. NULL until the links are loaded or if not reported.
+    , create_ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP  -- Timestamp when the record was created in the database.
+    , update_ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP  -- Timestamp when the record was last modified in the database.
+    , FOREIGN KEY (user_id) REFERENCES user (user_id)
+);
+
+CREATE INDEX IF NOT EXISTS gear_user_id_idx
+ON gear (user_id);
+
+-- Links between gear and activities. An activity can have several pieces of gear.
+CREATE TABLE IF NOT EXISTS activity_gear (
+    gear_id TEXT NOT NULL                -- References gear(gear_id).
+    , activity_id BIGINT NOT NULL          -- Garmin activity ID the gear was used for. May not exist in the activity table.
+    , create_ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP  -- Timestamp when the record was created in the database.
+    , PRIMARY KEY (gear_id, activity_id)
+    , FOREIGN KEY (gear_id) REFERENCES gear (gear_id) ON DELETE CASCADE
+    -- Note: No FK on activity_id to allow links to activities that are not extracted yet.
+);
+
+CREATE INDEX IF NOT EXISTS activity_gear_activity_id_idx
+ON activity_gear (activity_id);
+
 -- Daily race time predictions from Garmin Connect including 5K, 10K, half marathon, and marathon predicted times, one row per user per calendar day. The latest column marks the row with the most recent date.
 CREATE TABLE IF NOT EXISTS race_predictions (
     user_id BIGINT NOT NULL              -- References user(user_id). Identifies which user this race prediction belongs to.

@@ -907,6 +907,53 @@ class PersonalRecord(Base, InsertBase):
     latest = Column(Boolean, nullable=False, default=False)
 
 
+class Gear(Base, UpsertBase):
+    """
+    Shoes, bikes, and other gear registered in Garmin Connect.
+
+    The usage totals double as the change marker for the gear's activity links: they are
+    only written together with the links, and are NULL until the links have been loaded.
+    """
+
+    __tablename__ = "gear"
+
+    gear_id = Column(Text, primary_key=True)
+    user_id = Column(BigInteger, ForeignKey("user.user_id"), nullable=False)
+    gear_type = Column(Text)
+    status = Column(Text)
+    brand = Column(Text)
+    model = Column(Text)
+    name = Column(Text)
+    first_use_date = Column(Date)
+    retire_date = Column(Date)
+
+    # Usage limits.
+    usage_type = Column(Text)
+    max_distance = Column(Float)
+    max_duration = Column(Float)
+
+    # Usage totals.
+    activity_count = Column(Integer)
+    distance = Column(Float)
+    duration = Column(Float)
+
+
+class ActivityGear(Base, InsertBase):
+    """
+    Links between gear and the activities it was used for.
+
+    Note: No FK on `activity_id`, since gear can be linked to activities that have not
+    been extracted yet.
+    """
+
+    __tablename__ = "activity_gear"
+
+    gear_id = Column(
+        Text, ForeignKey("gear.gear_id", ondelete="CASCADE"), primary_key=True
+    )
+    activity_id = Column(BigInteger, primary_key=True)
+
+
 class RacePredictions(Base, InsertBase):
     """
     SQLAlchemy model for the race_predictions table.

@@ -17,7 +17,8 @@ The supported endpoints:
 - Range data:            activities_by_date (paginated), activity_exercise_sets,
                          body_composition, menstrual_cycle_calendar (paginated),
                          daily_race_predictions (paginated)
-- No-date metadata:      personal_records, race_predictions (latest), user_profile
+- No-date metadata:      personal_records, race_predictions (latest), user_profile,
+                         gear (paginated), gear_activity_ids (paginated)
 - Binary download:       download_activity (FIT/TCX/GPX/KML/CSV)
 """
 
@@ -36,6 +37,10 @@ from .constants import (
     DAILY_STRESS_URL,
     FIT_DOWNLOAD_URL,
     FLOORS_CHART_DAILY_URL,
+    GEAR_ACTIVITIES_PAGE_SIZE,
+    GEAR_ACTIVITIES_URL,
+    GEAR_LIST_PAGE_SIZE,
+    GEAR_LIST_URL,
     GPX_DOWNLOAD_URL,
     HEART_RATES_DAILY_URL,
     KML_DOWNLOAD_URL,
@@ -672,6 +677,102 @@ def get_user_profile(client: "GarminClient") -> Dict[str, Any]:
         birthday, and threshold metrics.
     """
     return client._connectapi(USER_SETTINGS_URL)
+
+
+def get_gear(client: "GarminClient") -> List[Dict[str, Any]]:
+    """
+    Fetch all active and retired gear with accumulated usage totals.
+
+    Normalizes ``uuid`` to its undashed form, because Garmin's gear endpoints disagree
+    on the format, and ``numActivitiesLinked`` to an integer.
+
+    :param client: GarminClient instance.
+    :return: List of gear dictionaries, empty when the account has no gear.
+    :raises ValueError: If a page is not a list or a gear item has no ``uuid``.
+    """
+    gear: Dict[str, Dict[str, Any]] = {}
+
+    for status in ("ACTIVE", "RETIRED"):
+        start = 0
+
+        while True:
+            page = (
+                client._connectapi(
+                    GEAR_LIST_URL,
+                    params={
+                        "start": str(start),
+                        "limit": str(GEAR_LIST_PAGE_SIZE),
+                        "gearStatuses": status,
+                        "sortOrder": "firstUseDate_desc",
+                    },
+                )
+                or []
+            )
+            if not isinstance(page, list):
+                raise ValueError(f"Expected a gear list, got {type(page).__name__}.")
+
+            for item in page:
+                if not item.get("uuid"):
+                    raise ValueError("Gear item without a uuid in Garmin's response.")
+
+                uuid = item["uuid"].replace("-", "")
+                gear[uuid] = {
+                    **item,
+                    "uuid": uuid,
+                    "numActivitiesLinked": item.get("numActivitiesLinked") or 0,
+                }
+
+            if len(page) < GEAR_LIST_PAGE_SIZE:
+                break
+
+            start += len(page)
+
+    return list(gear.values())
+
+
+def get_gear_activity_ids(
+    client: "GarminClient", gear_id: str, expected_count: int
+) -> List[int]:
+    """
+    Fetch the IDs of every activity linked to one piece of gear.
+
+    The endpoint ignores date filters, so this always covers the full history.
+
+    :param client: GarminClient instance.
+    :param gear_id: Undashed gear UUID.
+    :param expected_count: Number of linked activities reported by the gear list.
+    :return: Activity IDs, newest first. Shorter than ``expected_count`` if Garmin
+        returned fewer activities than it reported.
+    :raises ValueError: If a page is not a list.
+    """
+    url = GEAR_ACTIVITIES_URL.format(gear_id=gear_id)
+    # The offset is effectively 1-based, so consecutive pages can overlap. A dict drops
+    # the repeats while keeping the order.
+    activity_ids: Dict[int, None] = {}
+
+    while len(activity_ids) < expected_count:
+        page = (
+            client._connectapi(
+                url,
+                params={
+                    "start": str(len(activity_ids)),
+                    "limit": str(GEAR_ACTIVITIES_PAGE_SIZE),
+                },
+            )
+            or []
+        )
+        if not isinstance(page, list):
+            raise ValueError(
+                f"Expected a gear activity list, got {type(page).__name__}."
+            )
+
+        count_before = len(activity_ids)
+        activity_ids.update(dict.fromkeys(item["activityId"] for item in page))
+
+        if len(activity_ids) == count_before:
+            break
+
+    return list(activity_ids)
 
 
 # ----------------------------------------------------------------------------------------
