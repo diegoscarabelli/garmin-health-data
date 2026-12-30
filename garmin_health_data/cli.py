@@ -27,6 +27,7 @@ from garmin_health_data.db import (
     create_tables,
     database_exists,
     get_database_size,
+    get_gear_totals,
     get_last_update_dates,
     get_latest_date,
     get_record_counts,
@@ -542,6 +543,7 @@ def extract(
                     data_interval_end=format_date(end_date.date()),
                     data_types=data_types_list,
                     accounts=accounts_list,
+                    gear_totals_by_user=get_gear_totals(db_path),
                 )
 
                 garmin_files = result.get("garmin_files", 0)

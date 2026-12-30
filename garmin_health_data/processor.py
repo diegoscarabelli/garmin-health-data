@@ -35,6 +35,7 @@ from garmin_health_data.models import (
     Acclimation,
     Activity,
     ActivityEvent,
+    ActivityGear,
     ActivityHrv,
     ActivityLapMetric,
     ActivityPath,
@@ -45,6 +46,7 @@ from garmin_health_data.models import (
     BreathingDisruption,
     CyclingAggMetrics,
     Floors,
+    Gear,
     HeartRate,
     HRV,
     IntensityMinutes,
@@ -312,6 +314,7 @@ class GarminProcessor(Processor):
                 ("BODY_COMPOSITION", self._process_body_composition),
                 ("RUNNING_TOLERANCE", self._process_running_tolerance),
                 ("FLOORS", self._process_floors),
+                ("GEAR", self._process_gear),
                 ("HEART_RATE", self._process_heart_rate),
                 ("INTENSITY_MINUTES", self._process_intensity_minutes),
                 ("MENSTRUAL_CYCLE_DAY", self._process_menstrual_cycle_day),
@@ -3191,6 +3194,107 @@ class GarminProcessor(Processor):
             click.echo(f"Processed {len(personal_records)} personal records.")
         else:
             click.secho("⚠️ No personal records data found.", fg="yellow")
+
+    def _process_gear(self, file_path: Path, session: Session) -> None:
+        """
+        Process a GEAR file containing the user's complete current set of gear.
+
+        Gear missing from the file is deleted together with its links. For gear with an
+        ``activityIds`` list, all links are replaced and the usage totals are stored.
+        For other gear only the descriptive columns are refreshed: keeping the old
+        totals makes the next extract fetch the links again if they are out of date.
+
+        :param file_path: Path to the GEAR JSON file.
+        :param session: SQLAlchemy Session object.
+        """
+        items = self._load_json_file(file_path)
+        user_id = int(self.user_id)
+        current_ids = {item["uuid"] for item in items}
+        stored_ids = set(
+            session.execute(
+                select(Gear.gear_id).where(Gear.user_id == user_id)
+            ).scalars()
+        )
+
+        for gear_id in stored_ids - current_ids:
+            session.execute(delete(Gear).where(Gear.gear_id == gear_id))
+
+        refreshed = [item for item in items if item["activityIds"] is not None]
+        unrefreshed = [item for item in items if item["activityIds"] is None]
+
+        upsert_model_instances(
+            session=session,
+            model_instances=[self._build_gear(item) for item in refreshed],
+            conflict_columns=["gear_id"],
+            on_conflict_update=True,
+        )
+        upsert_model_instances(
+            session=session,
+            model_instances=[self._build_gear(item) for item in unrefreshed],
+            conflict_columns=["gear_id"],
+            on_conflict_update=True,
+            update_columns=[
+                "gear_type",
+                "status",
+                "brand",
+                "model",
+                "name",
+                "first_use_date",
+                "retire_date",
+                "usage_type",
+                "max_distance",
+                "max_duration",
+            ],
+        )
+
+        for item in refreshed:
+            session.execute(
+                delete(ActivityGear).where(ActivityGear.gear_id == item["uuid"])
+            )
+            if item["activityIds"]:
+                session.execute(
+                    insert(ActivityGear),
+                    [
+                        {"gear_id": item["uuid"], "activity_id": activity_id}
+                        for activity_id in item["activityIds"]
+                    ],
+                )
+
+        click.echo(
+            f"Processed {len(items)} gear item(s); refreshed activity links for "
+            f"{len(refreshed)}, deleted {len(stored_ids - current_ids)}."
+        )
+
+    def _build_gear(self, item: Dict[str, Any]) -> Gear:
+        """
+        Build a Gear record, with usage totals only if its activity links were fetched.
+
+        :param item: Gear item from a GEAR file.
+        :return: Gear model instance.
+        """
+        has_links = item["activityIds"] is not None
+        first_use_date = item.get("firstUseDate")
+        retire_date = item.get("retireDate")
+
+        return Gear(
+            gear_id=item["uuid"],
+            user_id=int(self.user_id),
+            gear_type=item.get("gearType"),
+            status=item.get("status"),
+            brand=item.get("brand"),
+            model=item.get("model"),
+            name=item.get("name"),
+            first_use_date=(
+                self._parse_date_string(first_use_date) if first_use_date else None
+            ),
+            retire_date=self._parse_date_string(retire_date) if retire_date else None,
+            usage_type=item.get("usageType"),
+            max_distance=item.get("maxUsageDistanceMeters"),
+            max_duration=item.get("maxUsageDurationSeconds"),
+            activity_count=item["numActivitiesLinked"] if has_links else None,
+            distance=item.get("distanceUsedMeters") if has_links else None,
+            duration=item.get("durationUsedSeconds") if has_links else None,
+        )
 
     def _process_race_predictions(self, file_path: Path, session: Session):
         """

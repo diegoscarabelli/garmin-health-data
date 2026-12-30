@@ -989,6 +989,18 @@ class GarminClient:
         """
         return api.get_user_profile(self)
 
+    def get_gear(self) -> List[Dict[str, Any]]:
+        """
+        See :func:`api.get_gear`.
+        """
+        return api.get_gear(self)
+
+    def get_gear_activity_ids(self, gear_id: str, expected_count: int) -> List[int]:
+        """
+        See :func:`api.get_gear_activity_ids`.
+        """
+        return api.get_gear_activity_ids(self, gear_id, expected_count)
+
     def download_activity(
         self,
         activity_id: Any,

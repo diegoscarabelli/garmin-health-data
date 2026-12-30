@@ -129,6 +129,13 @@ RUNNING_TOLERANCE_URL = "/metrics-service/metrics/runningtolerance/stats"
 # Personal records.
 PERSONAL_RECORD_URL = "/personalrecord-service/personalrecord/prs"
 
+# Gear (shoes, bikes, other). Activity payloads carry no gear reference, so links are
+# looked up from the gear side.
+GEAR_LIST_URL = "/gear-service/gear/v2/list"
+GEAR_LIST_PAGE_SIZE = 100
+GEAR_ACTIVITIES_URL = "/activitylist-service/activities/{gear_id}/gear"
+GEAR_ACTIVITIES_PAGE_SIZE = 1000
+
 # Menstrual cycle (periodic health). Calendar enforces a hard 92-day max range
 # per request; the API wrapper paginates internally for longer windows.
 MENSTRUAL_DAYVIEW_URL = "/periodichealth-service/menstrualcycle/dayview"

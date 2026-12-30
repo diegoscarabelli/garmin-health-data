@@ -27,6 +27,7 @@ from garmin_health_data.constants import (
     APIMethodTimeParam,
     GarminDataType,
     GARMIN_DATA_REGISTRY,
+    GearTotals,
 )
 
 # Exception classes considered transient (worth retrying with backoff). All
@@ -392,6 +393,7 @@ class GarminExtractor:
         end_date: date,
         ingest_dir: Path,
         data_types: Optional[List[str]] = None,
+        known_gear_totals: Optional[Dict[str, GearTotals]] = None,
     ) -> None:
         """
         Initialize the Garmin extractor with date range and target directory.
@@ -401,11 +403,14 @@ class GarminExtractor:
         :param ingest_dir: Directory to save extracted files.
         :param data_types: Optional list of data type names to extract (e.g., ['SLEEP',
             'HRV']). If None, extracts all available data types.
+        :param known_gear_totals: Usage totals already loaded, by gear UUID. Gear with
+            unchanged totals does not get its linked activities fetched again.
         """
         self.start_date = start_date
         self.end_date = end_date
         self.ingest_dir = ingest_dir
         self.data_types = data_types
+        self.known_gear_totals = known_gear_totals or {}
         self.garmin_client = None
         self.user_id = None
         self.failures: List[ExtractionFailure] = []
@@ -842,6 +847,9 @@ class GarminExtractor:
             # where the endpoint has a max range). Per-range error isolation.
             return self._extract_range(data_type, start_date, end_date)
 
+        if data_type.name == "GEAR":
+            return self._extract_gear(data_type, end_date)
+
         if data_type.api_method_time_param == APIMethodTimeParam.NO_DATE:
             # Process no-date data. Wrap the call in _with_retries so
             # transient network failures absorb the same way they do for
@@ -880,6 +888,84 @@ class GarminExtractor:
             f"Unsupported API method time parameter: "
             f"{data_type.api_method_time_param}."
         )
+
+    def _extract_gear(self, data_type: GarminDataType, file_date: date) -> List[Path]:
+        """
+        Extract all gear, with linked activities for gear whose totals changed.
+
+        Each saved item gets an ``activityIds`` list, or None when the links were not
+        fetched because they are unchanged, still being computed by Garmin, or failed to
+        load. A failure for one item is recorded and does not affect the others.
+
+        :param data_type: The GEAR data type.
+        :param file_date: Date for timestamp generation used in filename.
+        :return: List of saved file paths.
+        """
+        click.echo(f"{data_type.emoji} Fetching gear data.")
+        gear = _with_retries(self.garmin_client.get_gear)
+
+        # An empty list still has to be saved if gear is stored, so that gear deleted in
+        # Garmin Connect is removed from the database too.
+        if not gear and not self.known_gear_totals:
+            click.secho(
+                f"{data_type.emoji} {data_type.name}: No data available.",
+                fg="yellow",
+            )
+            return []
+
+        for item in gear:
+            item["activityIds"] = None
+            totals = GearTotals(
+                activity_count=item["numActivitiesLinked"],
+                distance=item.get("distanceUsedMeters"),
+                duration=item.get("durationUsedSeconds"),
+            )
+            if item.get("processing") or totals == self.known_gear_totals.get(
+                item["uuid"]
+            ):
+                continue
+
+            try:
+                item["activityIds"] = self._fetch_gear_activity_ids(
+                    item["uuid"], totals.activity_count
+                )
+            except Exception as e:
+                click.secho(
+                    f"⚠️  {data_type.name} {item['uuid']} failed: "
+                    f"{type(e).__name__}: {e}. Continuing.",
+                    fg="red",
+                )
+                self.failures.append(
+                    ExtractionFailure(
+                        data_type=data_type.name,
+                        date="",
+                        activity_id="",
+                        error=f"Gear {item['uuid']}: {type(e).__name__}: {e}",
+                    )
+                )
+
+            time.sleep(0.1)  # Rate limiting.
+
+        return self._save_garmin_data(gear, data_type, file_date)
+
+    def _fetch_gear_activity_ids(self, gear_id: str, expected_count: int) -> List[int]:
+        """
+        Fetch the activities linked to one piece of gear and verify none are missing.
+
+        :param gear_id: Undashed gear UUID.
+        :param expected_count: Number of linked activities reported by the gear list.
+        :return: List of activity IDs.
+        :raises ValueError: If Garmin returned fewer activities than it reported.
+        """
+        activity_ids = _with_retries(
+            self.garmin_client.get_gear_activity_ids, gear_id, expected_count
+        )
+        if len(activity_ids) < expected_count:
+            raise ValueError(
+                f"Got {len(activity_ids)} of {expected_count} linked activities"
+            )
+
+        return activity_ids
 
     def _save_garmin_data(
         self,
@@ -1344,6 +1430,7 @@ def extract(
     data_types: Optional[List[str]] = None,
     accounts: Optional[List[str]] = None,
     progress_callback: Optional[Callable[[str], None]] = None,
+    gear_totals_by_user: Optional[Dict[str, Dict[str, GearTotals]]] = None,
 ) -> Dict[str, Any]:
     """
     Download data from Garmin Connect for the specified date range.
@@ -1365,6 +1452,8 @@ def extract(
     :param accounts: Optional list of user_id strings to filter which accounts to
         extract. If None, extracts all discovered accounts.
     :param progress_callback: Optional callback function for progress updates.
+    :param gear_totals_by_user: Optional gear usage totals already loaded, by user ID
+        and gear UUID. If None, linked activities are fetched for all gear.
     :return: Dictionary with the following keys:
 
         - ``garmin_files`` (``int``): count of saved JSON data files.
@@ -1492,7 +1581,13 @@ def extract(
                 click.style(f"Extracting data for account {user_id}...", fg="cyan")
             )
 
-            extractor = GarminExtractor(start_date, end_date, ingest_dir, data_types)
+            extractor = GarminExtractor(
+                start_date,
+                end_date,
+                ingest_dir,
+                data_types,
+                known_gear_totals=(gear_totals_by_user or {}).get(user_id),
+            )
             extractor.authenticate(token_store_dir=str(token_dir))
 
             # Extract Garmin data.
